@@ -704,7 +704,7 @@ const Company = () => {
 
           {/* Dynamic Live Mockup */}
           <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm flex flex-col">
-            <h3 className="text-lg font-bold text-slate-800 mb-6 border-b border-slate-100 pb-3 flex items-center gap-2">
+            <h3 className="text-lg font-bold text-slate-800 mb-6 flex items-center gap-2">
               <FileText size={18} className="text-blue-500" />
               Invoice(Preview)
             </h3>

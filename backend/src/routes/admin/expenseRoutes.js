@@ -7,6 +7,7 @@ import {
   deleteExpense,
   updateExpense,
   downloadExpenseVoucher,
+  previewExpenseVoucher,
 } from '../../controllers/admin/expenseController.js';
 import { protect, authorizePermission } from '../../middlewares/authMiddleware.js';
 import { upload } from '../../middlewares/uploadMiddleware.js';
@@ -15,6 +16,9 @@ const router = express.Router();
 
 router.route('/:id/download')
   .get(protect, authorizePermission('expenses', 'view'), downloadExpenseVoucher);
+
+router.route('/:id/preview')
+  .get(protect, authorizePermission('expenses', 'view'), previewExpenseVoucher);
 
 router.route('/')
   .post(protect, authorizePermission('expenses', 'create'), upload.single('receipt'), createExpense)

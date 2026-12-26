@@ -5,6 +5,7 @@ import {
   getPurchaseOrderById,
   updatePurchaseOrderStatus,
   downloadPurchaseOrder,
+  previewPurchaseOrder,
   updatePurchaseOrder,
   deletePurchaseOrder,
 } from '../../controllers/admin/purchaseOrderController.js';
@@ -26,5 +27,8 @@ router.route('/:id/status')
 
 router.route('/:id/download')
   .get(protect, authorizePermission('purchaseOrders', 'view'), downloadPurchaseOrder);
+
+router.route('/:id/preview')
+  .get(protect, authorizePermission('purchaseOrders', 'view'), previewPurchaseOrder);
 
 export default router;

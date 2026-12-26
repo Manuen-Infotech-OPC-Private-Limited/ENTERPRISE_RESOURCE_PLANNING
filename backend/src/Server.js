@@ -3,6 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import mongoose from 'mongoose';
 import connectDB from './config/db.js';
+import { closePdfBrowser } from './utils/pdfRenderer.js';
 import authRoutes from './routes/authRoutes.js';
 import expenseRoutes from './routes/admin/expenseRoutes.js';
 import expenseCategoryRoutes from './routes/admin/expenseCategoryRoutes.js';
@@ -74,6 +75,7 @@ const startServer = async () => {
     const shutdown = async (signal) => {
       console.log(`${signal} received. Shutting down gracefully...`);
       server.close(async () => {
+        await closePdfBrowser();
         await mongoose.connection.close();
         process.exit(0);
       });

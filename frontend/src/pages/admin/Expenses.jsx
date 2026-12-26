@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import API, { resolveAssetUrl } from '../../services/api';
 import { showAlert, showConfirm } from '../../components/ModalDialog';
+import DocumentPreviewModal from '../../components/DocumentPreviewModal';
 import { getStoredUser, hasPermission } from '../../superAdmin/permissions';
 import {
   Plus,
@@ -856,9 +857,6 @@ const Expenses = () => {
                   />
                 </div>
               </div>
-
-
-
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Payment Status</label>
@@ -959,220 +957,46 @@ const Expenses = () => {
       )}
 
       {/* ================= MODAL: EXPENSE PAYMENT VOUCHER LIVE VIEWER ================= */}
-      {showVoucherModal && selectedExpense && (() => {
-        const activeCompany = selectedExpense.companyId && typeof selectedExpense.companyId === 'object'
-          ? selectedExpense.companyId
-          : (companyProfiles.find(p => p._id === selectedExpense.companyId) || companyProfiles[0] || {});
-
-        return (
-          <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-start justify-center p-4 sm:p-6 overflow-y-auto animate-fade-in">
-            <div className="w-full max-w-4xl bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-2xl relative my-8">
-
-              {/* Close Button */}
-              <button
-                onClick={() => {
-                  setShowVoucherModal(false);
-                  setSelectedExpense(null);
-                }}
-                className="absolute top-6 right-6 text-slate-400 hover:text-slate-850 transition-colors cursor-pointer p-1.5 hover:bg-slate-50 rounded-lg"
-              >
-                <X size={20} />
-              </button>
-
-              {/* Header info */}
-              <div className="pb-6 mb-6">
-
-                <h3 className="text-xl font-black text-slate-900 flex items-center gap-2">
-                  <FileText size={20} className="text-blue-600" />
-                  Debit Voucher Viewer
-                </h3>
-              </div>
-
-              {/* HIGH FIDELITY PAPER VOUCHER SHEET */}
-              <div className="bg-[#FAF9F5] text-black border border-slate-300 p-6 sm:p-10 shadow-lg rounded-sm space-y-6 select-text max-w-[800px] mx-auto text-left font-sans leading-relaxed">
-
-                {/* Top corporate header & Meta details */}
-                <div className="flex flex-row justify-between items-start gap-4 pb-4 border-b border-slate-300">
-                  {/* Corporate Branding Vector / Uploaded Logo */}
-                  <div className="flex items-center gap-3">
-                    {activeCompany.logoSquareUrl ? (
-                      <div className="flex items-center gap-3">
-                        <img
-                          src={resolveAssetUrl(activeCompany.logoSquareUrl)}
-                          alt="Company Logo"
-                          className="w-20 h-20 object-contain"
-                          onError={(e) => { e.target.style.display = 'none'; }}
-                        />
-                        {activeCompany.logoUrl ? (
-                          <img
-                            src={resolveAssetUrl(activeCompany.logoUrl)}
-                            alt="Brand Logo"
-                            className="h-20 object-contain"
-                            onError={(e) => { e.target.style.display = 'none'; }}
-                          />
-                        ) : (
-                          <div>
-                            <h2 className="text-base font-black text-[#002e6e] uppercase tracking-tight">
-                              {activeCompany.companyName || 'CORPORATE PROCUREMENT'}
-                            </h2>
-                            <p className="text-[7.5px] font-bold text-slate-500 tracking-[0.05em] uppercase leading-relaxed max-w-[400px]">
-                              {activeCompany.gstNumber ? `GSTIN: ${activeCompany.gstNumber} | ` : ''}
-                              {activeCompany.address || 'Internal Audit Ledger'}
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                    ) : activeCompany.logoUrl ? (
-                      <img
-                        src={resolveAssetUrl(activeCompany.logoUrl)}
-                        alt="Brand Logo"
-                        className="h-20 object-contain"
-                        onError={(e) => { e.target.style.display = 'none'; }}
-                      />
-                    ) : (
-                      <div className="flex items-center gap-3">
-                        <div className="relative w-8 h-8 bg-[#002e6e] flex items-center justify-center font-black text-white text-xs select-none">
-                          {(activeCompany.companyName || 'C')[0]}
-                        </div>
-                        <div>
-                          <h2 className="text-sm font-black text-[#002e6e] uppercase tracking-tight">
-                            {activeCompany.companyName || 'CORPORATE PROCUREMENT'}
-                          </h2>
-                          <p className="text-[7.5px] font-bold text-slate-500 tracking-[0.05em] uppercase leading-relaxed max-w-[400px]">
-                            {activeCompany.gstNumber ? `GSTIN: ${activeCompany.gstNumber} | ` : ''}
-                            {activeCompany.address || 'Internal Audit Ledger'}
-                          </p>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Voucher ID and Date (No Box) */}
-                  <div className="text-[10px] font-bold text-black flex flex-col justify-center gap-1 bg-transparent select-none text-right">
-                    <div>Date : {new Date(selectedExpense.date).toLocaleDateString('en-GB')}</div>
-                    <div>Voucher No : {selectedExpense.voucherNo || ('EXP-' + selectedExpense._id.substr(-6).toUpperCase())}</div>
-                  </div>
-                </div>
-
-                {/* Centered Voucher Title */}
-                <h1 className="text-xl font-extrabold text-[#002e6e] text-center uppercase tracking-wide my-2 select-none decoration-double underline">
-                  DEBIT PAYMENT VOUCHER
-                </h1>
-
-                {/* Voucher Specifics */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-[10px] text-black bg-white border border-slate-200 p-4 rounded-none">
-                  <div className="space-y-1.5">
-                    <p><span className="text-slate-500 font-bold uppercase select-none">Paid Out To:</span> <span className="font-bold text-black text-[10.5px]">{selectedExpense.paidTo || 'N/A'}</span></p>
-                    <p><span className="text-slate-500 font-bold uppercase select-none">Expense Category:</span> <span className="font-semibold text-black">{selectedExpense.category?.name || 'Uncategorized'}</span></p>
-                    <p><span className="text-slate-500 font-bold uppercase select-none">Expense Title:</span> <span className="font-medium text-slate-800">{selectedExpense.title}</span></p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <p><span className="text-slate-500 font-bold uppercase select-none">Payment Method:</span> <span className="font-semibold text-black">{selectedExpense.paymentMethod}</span></p>
-                    <p><span className="text-slate-500 font-bold uppercase select-none">Payment Status:</span> <span className={`inline-flex text-[9px] font-black px-1.5 py-0.5 rounded-full ${selectedExpense.paymentStatus === 'Paid' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-amber-100 text-amber-800 border border-amber-300'}`}>{selectedExpense.paymentStatus}</span></p>
-                    <p><span className="text-slate-500 font-bold uppercase select-none">Custom Notes:</span> <span className="text-slate-700 italic">{selectedExpense.notes || 'No description comments logged.'}</span></p>
-                  </div>
-                </div>
-
-                {/* Ledger breakdown grid */}
-                <div className="overflow-x-auto">
-                  <table className="w-full border-collapse border border-black text-[10px] text-black bg-white">
-                    <thead>
-                      <tr className="bg-[#e8e5d3] border-b border-black text-[9px] font-bold text-black select-none">
-                        <th className="border-r border-black p-2 text-center w-12">S NO</th>
-                        <th className="border-r border-black p-2 text-left">Particulars Description</th>
-                        <th className="p-2 text-right w-36">Debit Amount</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr className="h-10">
-                        <td className="border-r border-black p-2 text-center">1</td>
-                        <td className="border-r border-black p-2 text-left font-medium">
-                          {selectedExpense.title} <span className="text-slate-500 font-normal">[{selectedExpense.category?.name || 'Category'}]</span>
-                        </td>
-                        <td className="p-2 text-right font-semibold">{currencySymbol}{selectedExpense.amount.toFixed(2)}</td>
-                      </tr>
-                      <tr className="bg-[#e8e5d3] font-bold border-t border-black h-8 text-black">
-                        <td className="border-r border-black p-2"></td>
-                        <td className="border-r border-black p-2 text-right uppercase tracking-wider select-none">Grand Total Payout:</td>
-                        <td className="p-2 text-right">{currencySymbol}{selectedExpense.amount.toFixed(2)}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Amount in words & Signature card */}
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-6 text-[9.5px] text-black pt-4 border-t border-slate-300">
-                  <div className="md:col-span-7 space-y-1">
-                    <p className="text-slate-500 font-semibold uppercase select-none">Total Amount (in {activeCurrency} spelling conversion):</p>
-                    <p className="font-extrabold text-black pr-2">{selectedExpense.amountInWords || ''}</p>
-                  </div>
-
-                  <div className="md:col-span-5 flex flex-col justify-end space-y-0.5 pl-4 border-l border-slate-200">
-                    <p className="text-slate-500 font-bold uppercase select-none mb-1">Voucher Signatures</p>
-                    <p className="text-[#333333]"><span className="text-slate-400 select-none">Prepared By:</span> Internal Auditor</p>
-                    <p className="text-[#333333]"><span className="text-slate-400 select-none">Authorized By:</span> Corporate CFO</p>
-                  </div>
-                </div>
-
-              </div>
-
-              {/* INTEGRATED RECEIPTS PREVIEW (AT THE BOTTOM FOR SIMULTANEOUS REVIEW) */}
-              {selectedExpense.receiptUrl ? (
-                <div className="mt-8">
-                  <h4 className="text-sm font-extrabold text-slate-800 mb-3 flex items-center gap-2">
-                    <FileText className="text-blue-600" size={16} /> Supporting Receipt Attachment
-                  </h4>
-                  <div className="bg-slate-100 rounded-2xl overflow-hidden border border-slate-200 h-96 flex items-center justify-center relative">
-                    {selectedExpense.receiptUrl.toLowerCase().startsWith('data:application/pdf') || selectedExpense.receiptUrl.toLowerCase().endsWith('.pdf') ? (
-                      <iframe
-                        src={resolveAssetUrl(selectedExpense.receiptUrl)}
-                        className="w-full h-full border-0"
-                        title="Receipt Preview"
-                      />
-                    ) : (
-                      <img
-                        src={resolveAssetUrl(selectedExpense.receiptUrl)}
-                        alt="Receipt Preview"
-                        className="max-w-full max-h-full object-contain p-2"
-                      />
-                    )}
-                  </div>
-                </div>
+      <DocumentPreviewModal
+        isOpen={Boolean(showVoucherModal && selectedExpense)}
+        onClose={() => {
+          setShowVoucherModal(false);
+          setSelectedExpense(null);
+        }}
+        title="Debit Voucher Viewer"
+        icon={<FileText size={20} className="text-blue-600" />}
+        previewEndpoint={selectedExpense ? `/expenses/${selectedExpense._id}/preview` : ''}
+        downloadEndpoint={selectedExpense ? `/expenses/${selectedExpense._id}/download` : ''}
+        downloadFilename={selectedExpense ? `Expense_Voucher_${selectedExpense.voucherNo || `EXP-${selectedExpense._id.slice(-6).toUpperCase()}`}.pdf` : 'expense-voucher.pdf'}
+        closeLabel="Close Voucher"
+      >
+        {selectedExpense?.receiptUrl ? (
+          <div className="mt-8">
+            <h4 className="text-sm font-extrabold text-slate-800 mb-3 flex items-center gap-2">
+              <FileText className="text-blue-600" size={16} /> Supporting Receipt Attachment
+            </h4>
+            <div className="bg-slate-100 rounded-2xl overflow-hidden border border-slate-200 h-96 flex items-center justify-center relative">
+              {selectedExpense.receiptUrl.toLowerCase().startsWith('data:application/pdf') || selectedExpense.receiptUrl.toLowerCase().endsWith('.pdf') ? (
+                <iframe
+                  src={resolveAssetUrl(selectedExpense.receiptUrl)}
+                  className="w-full h-full border-0"
+                  title="Receipt Preview"
+                />
               ) : (
-                <div className="mt-6 p-4 bg-slate-50 border border-slate-200 rounded-xl text-center text-xs text-slate-500 font-semibold select-none">
-                  No supporting physical receipt uploaded for this ledger expense record.
-                </div>
+                <img
+                  src={resolveAssetUrl(selectedExpense.receiptUrl)}
+                  alt="Receipt Preview"
+                  className="max-w-full max-h-full object-contain p-2"
+                />
               )}
-
-              {/* Footer Buttons */}
-              <div className="flex justify-end gap-3 mt-6 pt-6">
-                <button
-                  disabled={downloadingExpId === selectedExpense._id}
-                  onClick={() => downloadExpenseVoucher(selectedExpense._id, selectedExpense.voucherNo || `EXP-${selectedExpense._id.slice(-6).toUpperCase()}`)}
-                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer transition-colors shadow-sm flex items-center gap-2 disabled:opacity-50"
-                >
-                  {downloadingExpId === selectedExpense._id ? (
-                    <Loader2 size={13} className="animate-spin" />
-                  ) : (
-                    <Download size={13} />
-                  )}
-                  Download PDF
-                </button>
-                <button
-                  onClick={() => {
-                    setShowVoucherModal(false);
-                    setSelectedExpense(null);
-                  }}
-                  className="px-5 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-500 hover:text-slate-850 text-xs font-semibold cursor-pointer transition-colors shadow-sm bg-white"
-                >
-                  Close Voucher
-                </button>
-              </div>
-
             </div>
           </div>
-        )
-      })()}
+        ) : (
+          <div className="mt-6 p-4 bg-slate-50 border border-slate-200 rounded-xl text-center text-xs text-slate-500 font-semibold select-none">
+            No supporting physical receipt uploaded for this ledger expense record.
+          </div>
+        )}
+      </DocumentPreviewModal>
     </div>
   );
 };

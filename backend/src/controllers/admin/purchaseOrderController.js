@@ -1,7 +1,8 @@
 import PurchaseOrder from '../../models/PurchaseOrder.js';
+import PurchaseEntry from '../../models/PurchaseEntry.js';
 import Vendor from '../../models/Vendor.js';
 import CompanySetting from '../../models/CompanySetting.js';
-import { generateInvoiceBuffer } from '../../utils/generateInvoice.js';
+import { generatePurchaseOrderBuffer, generatePurchaseOrderHtml } from '../../utils/generateInvoice.js';
 import { computePurchaseOrderTotals, priceToWords } from '../../utils/calculations.js';
 import asyncHandler from 'express-async-handler';
 
@@ -134,52 +135,83 @@ export const updatePurchaseOrderStatus = async (req, res) => {
   }
 };
 
+async function loadNormalizedPurchaseOrder(id) {
+  const po = await PurchaseOrder.findById(id).populate(
+    'vendor',
+    'name email address phone gstNumber paymentTerms contactPerson bankName accountHolderName accountNumber ifscCode'
+  );
+  if (!po) {
+    const err = new Error('Purchase Order not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const linkedEntry = await PurchaseEntry.findOne({ poRef: po._id })
+    .select('invoiceNumber amountPaid amountDue paymentMode')
+    .lean();
+
+  return {
+    titleText: 'PURCHASE VOUCHER',
+    poNumber: po.poNumber,
+    invoiceNumber: po.poNumber,
+    date: po.createdAt || new Date(),
+    createdAt: po.createdAt || new Date(),
+    vendor: po.vendor ? po.vendor.toObject() : {},
+    customerName: po.vendor?.name || 'Vendor',
+    customerAddress: po.vendor?.address || 'N/A',
+    customerPhone: po.vendor?.phone || po.vendor?.contactPerson || 'N/A',
+    customerEmail: po.vendor?.email || '',
+    customerGst: po.vendor?.gstNumber || 'N/A',
+    totalAmount: po.totalAmount || 0,
+    taxAmount: po.taxAmount || 0,
+    companyId: po.companyId,
+    linkedInvoiceNumber: linkedEntry?.invoiceNumber || po.invoiceNumber || '',
+    linkedEntry: linkedEntry || null,
+    supplierBankName: po.vendor?.bankName,
+    supplierAccountHolderName: po.vendor?.accountHolderName || po.vendor?.name,
+    supplierAccountNumber: po.vendor?.accountNumber,
+    supplierIfscCode: po.vendor?.ifscCode,
+    items: (po.items || []).map((item) => ({
+      name: item.name || 'Item',
+      description: item.name || 'Item',
+      quantity: item.quantity || 1,
+      unitPrice: item.price || 0,
+      price: item.price || 0,
+      taxRate: item.taxRate !== undefined ? item.taxRate : 18,
+      total: (item.quantity || 1) * (item.price || 0),
+    })),
+  };
+}
+
+// @desc    Get single-source HTML preview for Purchase Order
+// @route   GET /api/purchase-orders/:id/preview
+// @access  Private
+export const previewPurchaseOrder = asyncHandler(async (req, res) => {
+  const poData = await loadNormalizedPurchaseOrder(req.params.id);
+  const html = await generatePurchaseOrderHtml(poData);
+  res.json({
+    html,
+    filename: `${poData.poNumber || 'purchase-order'}.pdf`,
+  });
+});
+
 // @desc    Download a Purchase Order as PDF or DOCX
 // @route   GET /api/purchase-orders/:id/download?format=pdf|docx
 // @access  Private
 export const downloadPurchaseOrder = asyncHandler(async (req, res) => {
-  const { format = 'pdf' } = req.query;
+  const { format = 'pdf', inline } = req.query;
+  const poData = await loadNormalizedPurchaseOrder(req.params.id);
 
-  const po = await PurchaseOrder.findById(req.params.id)
-    .populate('vendor', 'name email address phone gstNumber paymentTerms contactPerson bankName accountHolderName accountNumber ifscCode');
-  if (!po) {
-    res.status(404);
-    throw new Error('Purchase Order not found');
-  }
-
-  // Normalise into the same invoice shape the unified generator expects
-  const invoiceData = {
-    titleText:       'PURCHASE VOUCHER',
-    invoiceNumber:   po.poNumber,
-    date:            po.createdAt || new Date(),
-    customerName:    po.vendor?.name || 'Vendor',
-    customerAddress: po.vendor?.address || 'N/A',
-    customerPhone:   po.vendor?.phone || po.vendor?.contactPerson || 'N/A',
-    customerGst:     po.vendor?.gstNumber || 'N/A',
-    totalAmount:     po.totalAmount || 0,
-    taxAmount:       po.taxAmount   || 0,
-    companyId:       po.companyId,
-    supplierBankName:          po.vendor?.bankName,
-    supplierAccountHolderName: po.vendor?.accountHolderName || po.vendor?.name,
-    supplierAccountNumber:     po.vendor?.accountNumber,
-    supplierIfscCode:          po.vendor?.ifscCode,
-    items: (po.items || []).map(item => ({
-      description: item.name || 'Item',
-      quantity:    item.quantity || 1,
-      unitPrice:   item.price   || 0,
-      taxRate:     item.taxRate !== undefined ? item.taxRate : 18,
-      total:       (item.quantity || 1) * (item.price || 0),
-    })),
-  };
-
-  const buffer   = await generateInvoiceBuffer(invoiceData, format);
-  const filename = `${po.poNumber || 'purchase-order'}.${format === 'pdf' ? 'pdf' : 'docx'}`;
-  const mime     = format === 'pdf'
-    ? 'application/pdf'
-    : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const buffer = await generatePurchaseOrderBuffer(poData, format);
+  const filename = `${poData.poNumber || 'purchase-order'}.${format === 'docx' ? 'docx' : 'pdf'}`;
+  const mime =
+    format === 'docx'
+      ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      : 'application/pdf';
+  const disposition = inline === 'true' || inline === '1' ? 'inline' : 'attachment';
 
   res.setHeader('Content-Type', mime);
-  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"`);
   res.send(buffer);
 });
 

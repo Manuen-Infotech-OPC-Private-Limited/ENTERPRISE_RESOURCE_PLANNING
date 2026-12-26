@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import Expense from '../../models/Expense.js';
 import ExpenseCategory from '../../models/ExpenseCategory.js';
-import { generateExpenseVoucherBuffer } from '../../utils/generateInvoice.js';
+import { generateExpenseVoucherBuffer, generateExpenseVoucherHtml } from '../../utils/generateInvoice.js';
 import { priceToWords } from '../../utils/calculations.js';
 
 const escapeRegex = (val) => val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -326,27 +326,52 @@ export const updateExpense = async (req, res) => {
   }
 };
 
+async function loadExpenseForDocument(id) {
+  const expense = await Expense.findById(id)
+    .populate('category', 'name')
+    .populate('companyId');
+
+  if (!expense) {
+    const err = new Error('Expense not found.');
+    err.statusCode = 404;
+    throw err;
+  }
+  return expense;
+}
+
+// @desc    Get single-source HTML preview for Expense Voucher
+// @route   GET /api/expenses/:id/preview
+// @access  Private
+export const previewExpenseVoucher = async (req, res) => {
+  try {
+    const expense = await loadExpenseForDocument(req.params.id);
+    const html = await generateExpenseVoucherHtml(expense);
+    const ref = expense.voucherNo || `EXP-${expense._id.toString().slice(-6).toUpperCase()}`;
+    res.json({
+      html,
+      filename: `Expense_Voucher_${ref}.pdf`,
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ message: error.message });
+  }
+};
+
 // @desc    Download an Expense Voucher as PDF
 // @route   GET /api/expenses/:id/download
 // @access  Private
 export const downloadExpenseVoucher = async (req, res) => {
   try {
-    const expense = await Expense.findById(req.params.id)
-      .populate('category', 'name')
-      .populate('companyId');
-
-    if (!expense) {
-      return res.status(404).json({ message: 'Expense not found.' });
-    }
-
+    const { inline } = req.query;
+    const expense = await loadExpenseForDocument(req.params.id);
     const pdfBuffer = await generateExpenseVoucherBuffer(expense);
     const ref = expense.voucherNo || `EXP-${expense._id.toString().slice(-6).toUpperCase()}`;
+    const disposition = inline === 'true' || inline === '1' ? 'inline' : 'attachment';
 
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename=Expense_Voucher_${ref}.pdf`);
+    res.setHeader('Content-Disposition', `${disposition}; filename=Expense_Voucher_${ref}.pdf`);
     res.send(pdfBuffer);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(error.statusCode || 500).json({ message: error.message });
   }
 };
 

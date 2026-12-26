@@ -1,7 +1,7 @@
 import Invoice from '../../models/Invoice.js';
 import SaleInvoice from '../../models/SaleInvoice.js';
 import CompanySetting from '../../models/CompanySetting.js';
-import { generateInvoiceBuffer } from '../../utils/generateInvoice.js';
+import { generateInvoiceBuffer, generateInvoiceHtml } from '../../utils/generateInvoice.js';
 import { computeSaleInvoiceTotals, enrichSaleInvoice } from '../../utils/calculations.js';
 import asyncHandler from 'express-async-handler';
 
@@ -242,59 +242,80 @@ export const updateInvoice = asyncHandler(async (req, res) => {
 // DOWNLOAD endpoint (Word / PDF)
 // =============================================
 
-// @desc    Download invoice as Word or PDF
-// @route   GET /api/invoices/:id/download?format=docx|pdf
-// @access  Private (admin/manager)
-export const downloadInvoice = asyncHandler(async (req, res) => {
-  const { id } = req.params;
-  const { format, companyId } = req.query;
-
-  // Try SaleInvoice first, then fallback to Invoice
+async function loadNormalizedInvoice(id, companyId) {
   let invoice = await SaleInvoice.findById(id);
   if (!invoice) {
     invoice = await Invoice.findById(id);
   }
   if (!invoice) {
-    res.status(404);
-    throw new Error('Invoice not found');
+    const err = new Error('Invoice not found');
+    err.statusCode = 404;
+    throw err;
   }
 
-  const invoiceData = invoice.toObject();
-  
+  const enriched = enrichSaleInvoice(invoice);
   if (companyId) {
-    invoiceData.companyId = companyId;
+    enriched.companyId = companyId;
   }
 
-  // Normalize client/company fields for the generator
-  if (!invoiceData.client) invoiceData.client = invoiceData.customerName || 'N/A';
-  invoiceData.date = invoiceData.invoiceDate || invoiceData.date || new Date();
+  if (!enriched.client) enriched.client = enriched.customerName || 'N/A';
+  enriched.date = enriched.invoiceDate || enriched.date || enriched.createdAt || new Date();
+  enriched.customerName = enriched.customerName || enriched.client || 'N/A';
+  enriched.customerAddress = enriched.customerAddress || 'N/A';
+  enriched.customerPhone = enriched.customerPhone || enriched.phone || 'N/A';
+  enriched.customerGst = enriched.customerGst || 'N/A';
 
-  // Pass through all customer detail fields for BILL TO section
-  invoiceData.customerName    = invoiceData.customerName   || invoiceData.client || 'N/A';
-  invoiceData.customerAddress = invoiceData.customerAddress || 'N/A';
-  invoiceData.customerPhone   = invoiceData.customerPhone  || invoiceData.phone  || 'N/A';
-  invoiceData.customerGst     = invoiceData.customerGst    || 'N/A';
-
-  // Normalize line items — handle both SaleInvoice (name/price) and Invoice (description/unitPrice)
-  if (!invoiceData.items) invoiceData.items = [];
-  invoiceData.items = invoiceData.items.map((item) => {
-    const qty   = item.quantity  || 1;
-    const price = item.unitPrice || item.price || 0;
-    const tot   = item.total     || (qty * price);
+  const summaryItems = enriched.summary?.items || [];
+  enriched.items = (enriched.items || []).map((item, idx) => {
+    const qty = Number(item.quantity ?? 1);
+    const price = Number(item.unitPrice ?? item.price ?? 0);
+    const discount = Number(item.discount || 0);
+    const subtotal = summaryItems[idx]?.subtotal ?? qty * price - discount;
+    const tot = item.total ?? summaryItems[idx]?.total ?? qty * price;
     return {
       description: item.description || item.name || 'Item',
-      quantity:    qty,
-      unitPrice:   price,
-      total:       tot,
+      hsnCode: item.hsnCode,
+      quantity: qty,
+      unitPrice: price,
+      discount,
+      subtotal,
+      total: tot,
     };
   });
 
+  return enriched;
+}
+
+// @desc    Get single-source HTML preview for Tax Invoice
+// @route   GET /api/invoices/:id/preview
+// @access  Private
+export const previewInvoice = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { companyId } = req.query;
+  const invoiceData = await loadNormalizedInvoice(id, companyId);
+  const html = await generateInvoiceHtml(invoiceData);
+  res.json({
+    html,
+    filename: `${invoiceData.invoiceNumber || 'invoice'}.pdf`,
+  });
+});
+
+// @desc    Download invoice as Word or PDF
+// @route   GET /api/invoices/:id/download?format=docx|pdf
+// @access  Private (admin/manager)
+export const downloadInvoice = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { format = 'pdf', companyId, inline } = req.query;
+
+  const invoiceData = await loadNormalizedInvoice(id, companyId);
   const buffer = await generateInvoiceBuffer(invoiceData, format);
-  const filename = `${invoiceData.invoiceNumber || 'invoice'}.${format === 'pdf' ? 'pdf' : 'docx'}`;
-  const mime = format === 'pdf'
-    ? 'application/pdf'
-    : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const filename = `${invoiceData.invoiceNumber || 'invoice'}.${format === 'docx' ? 'docx' : 'pdf'}`;
+  const mime =
+    format === 'docx'
+      ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      : 'application/pdf';
+  const disposition = inline === 'true' || inline === '1' ? 'inline' : 'attachment';
   res.setHeader('Content-Type', mime);
-  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"`);
   res.send(buffer);
 });

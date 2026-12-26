@@ -5,6 +5,7 @@ import {
   updatePurchaseEntry,
   deletePurchaseEntry,
   downloadPurchaseVoucher,
+  previewPurchaseVoucher,
   updatePurchaseEntryPayment,
   calculatePurchaseEntry,
 } from '../../controllers/admin/purchaseEntryController.js';
@@ -25,6 +26,9 @@ router.route('/:id')
 
 router.route('/:id/download')
   .get(protect, authorizePermission('purchases', 'view'), downloadPurchaseVoucher);
+
+router.route('/:id/preview')
+  .get(protect, authorizePermission('purchases', 'view'), previewPurchaseVoucher);
 
 router.route('/:id/payment')
   .put(protect, authorizePermission('purchases', 'pay'), updatePurchaseEntryPayment);

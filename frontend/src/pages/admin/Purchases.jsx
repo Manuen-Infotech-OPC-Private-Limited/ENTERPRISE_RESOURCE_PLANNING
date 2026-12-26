@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import API, { resolveAssetUrl } from '../../services/api';
 import { showAlert, showConfirm } from '../../components/ModalDialog';
+import DocumentPreviewModal from '../../components/DocumentPreviewModal';
 import { getStoredUser, hasPermission, hasModuleAccess } from '../../superAdmin/permissions';
 import {
   Plus,
@@ -24,6 +25,7 @@ import {
   Activity,
   FileCheck,
   Eye,
+  Edit,
   X,
   FileSpreadsheet,
   BookOpen,
@@ -63,6 +65,7 @@ const EMPTY_VENDOR_FORM = {
   shippingSameAsBilling: false,
   shippingAddress: { ...EMPTY_VENDOR_ADDRESS },
   gstNumber: '',
+  panNumber: '',
   paymentTerms: '',
   bankName: '',
   accountNumber: '',
@@ -243,6 +246,12 @@ const Purchases = () => {
   // Edit states for Purchase Orders
   const [isEditingOrder, setIsEditingOrder] = useState(false);
   const [editingOrderId, setEditingOrderId] = useState(null);
+
+  // Edit states for Vendors
+  const [isEditingVendor, setIsEditingVendor] = useState(false);
+  const [editingVendorId, setEditingVendorId] = useState(null);
+  const [existingVendorCerts, setExistingVendorCerts] = useState({});
+  const [removedVendorCerts, setRemovedVendorCerts] = useState([]);
 
   // 2. Vendor Form State
   const [vendorForm, setVendorForm] = useState(EMPTY_VENDOR_FORM);
@@ -426,6 +435,118 @@ const Purchases = () => {
     });
   };
 
+  const openCreateVendorModal = () => {
+    setIsEditingVendor(false);
+    setEditingVendorId(null);
+    setVendorForm({
+      ...EMPTY_VENDOR_FORM,
+      billingAddress: { ...EMPTY_VENDOR_ADDRESS },
+      shippingAddress: { ...EMPTY_VENDOR_ADDRESS },
+    });
+    setVendorCertFiles(EMPTY_VENDOR_CERTS);
+    setExistingVendorCerts({});
+    setRemovedVendorCerts([]);
+    setShowAddVendor(true);
+  };
+
+  const openEditVendorModal = (ven) => {
+    const billingSource = ven.billingAddress || {};
+    const billing = {
+      attention: billingSource.attention || '',
+      addressLine1: billingSource.addressLine1 || ven.address || '',
+      addressLine2: billingSource.addressLine2 || '',
+      city: billingSource.city || ven.city || '',
+      state: billingSource.state || ven.state || '',
+      country: billingSource.country || ven.country || '',
+      pincode: billingSource.pincode || ven.pincode || '',
+      phone: billingSource.phone || ven.phone || '',
+    };
+    const sameAsBilling = Boolean(ven.shippingSameAsBilling);
+    const shippingSource = ven.shippingAddress || {};
+    const shipping = sameAsBilling
+      ? { ...billing }
+      : {
+          attention: shippingSource.attention || '',
+          addressLine1: shippingSource.addressLine1 || '',
+          addressLine2: shippingSource.addressLine2 || '',
+          city: shippingSource.city || '',
+          state: shippingSource.state || '',
+          country: shippingSource.country || '',
+          pincode: shippingSource.pincode || '',
+          phone: shippingSource.phone || '',
+        };
+
+    setIsEditingVendor(true);
+    setEditingVendorId(ven._id);
+    setVendorForm({
+      name: ven.name || '',
+      category: ven.category || '',
+      contactPerson: ven.contactPerson || '',
+      email: ven.email || '',
+      phone: ven.phone || '',
+      address: ven.address || billing.addressLine1 || '',
+      country: billing.country || '',
+      state: billing.state || '',
+      city: billing.city || '',
+      pincode: billing.pincode || '',
+      billingAddress: billing,
+      shippingSameAsBilling: sameAsBilling,
+      shippingAddress: shipping,
+      gstNumber: ven.gstNumber || '',
+      panNumber: ven.panNumber || ven.panNumner || '',
+      paymentTerms: ven.paymentTerms || '',
+      bankName: ven.bankName || '',
+      accountNumber: ven.accountNumber || '',
+      ifscCode: ven.ifscCode || '',
+      accountHolderName: ven.accountHolderName || '',
+    });
+    const certMap = {};
+    VENDOR_CERTIFICATIONS.forEach(({ key, urlKey }) => {
+      if (ven[urlKey]) certMap[key] = ven[urlKey];
+    });
+    setExistingVendorCerts(certMap);
+    setRemovedVendorCerts([]);
+    setVendorCertFiles(EMPTY_VENDOR_CERTS);
+    setShowAddVendor(true);
+  };
+
+  const closeVendorModal = () => {
+    setShowAddVendor(false);
+    setIsEditingVendor(false);
+    setEditingVendorId(null);
+    setVendorForm({
+      ...EMPTY_VENDOR_FORM,
+      billingAddress: { ...EMPTY_VENDOR_ADDRESS },
+      shippingAddress: { ...EMPTY_VENDOR_ADDRESS },
+    });
+    setVendorCertFiles(EMPTY_VENDOR_CERTS);
+    setExistingVendorCerts({});
+    setRemovedVendorCerts([]);
+  };
+
+  const handleDeleteVendor = async (ven) => {
+    const confirmed = await showConfirm({
+      title: 'Delete Vendor',
+      message: `Are you sure you want to delete vendor "${ven.name}"?`,
+      confirmText: 'Delete',
+      variant: 'danger',
+    });
+    if (!confirmed) return;
+    try {
+      setLoading(true);
+      await API.delete(`/vendors/${ven._id}`);
+      if (showVendorDetailsModal && vendorDetailsData?.vendor?._id === ven._id) {
+        setShowVendorDetailsModal(false);
+        setVendorDetailsData(null);
+      }
+      await fetchData();
+    } catch (err) {
+      showAlert(err.response?.data?.message || 'Error deleting vendor.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   // Submit Vendor
   const handleVendorSubmit = async (e) => {
     e.preventDefault();
@@ -444,46 +565,59 @@ const Purchases = () => {
           data.append(key, val ?? '');
         }
       });
+      if (removedVendorCerts.length > 0) {
+        data.append('removeCertifications', JSON.stringify(removedVendorCerts));
+      }
       VENDOR_CERTIFICATIONS.forEach(({ key }) => {
         if (vendorCertFiles[key]) {
           data.append(key, vendorCertFiles[key]);
         }
       });
 
-      const res = await API.post('/vendors', data, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      const createdVendor = res.data;
-      setVendorForm(EMPTY_VENDOR_FORM);
-      setVendorCertFiles(EMPTY_VENDOR_CERTS);
-      setShowAddVendor(false);
+      const res = isEditingVendor && editingVendorId
+        ? await API.put(`/vendors/${editingVendorId}`, data, {
+            headers: { 'Content-Type': 'multipart/form-data' },
+          })
+        : await API.post('/vendors', data, {
+            headers: { 'Content-Type': 'multipart/form-data' },
+          });
 
-      if (createdVendor?._id) {
+      const savedVendor = res.data;
+      const wasEditing = isEditingVendor;
+      closeVendorModal();
+
+      if (savedVendor?._id) {
         setVendors(prev => {
-          const exists = prev.some(v => v._id === createdVendor._id);
-          return exists ? prev : [...prev, createdVendor];
+          const exists = prev.some(v => v._id === savedVendor._id);
+          if (exists) {
+            return prev.map(v => (v._id === savedVendor._id ? savedVendor : v));
+          }
+          return [...prev, savedVendor];
         });
-        if (showAddEntry) {
+        if (showVendorDetailsModal && vendorDetailsData?.vendor?._id === savedVendor._id) {
+          openVendorDetails(savedVendor);
+        }
+        if (!wasEditing && showAddEntry) {
           setEntryForm(prev => ({
             ...prev,
-            vendor: createdVendor._id,
-            supplierName: createdVendor.name || '',
-            supplierGSTIN: createdVendor.gstNumber || '',
+            vendor: savedVendor._id,
+            supplierName: savedVendor.name || '',
+            supplierGSTIN: savedVendor.gstNumber || '',
           }));
         }
-        if (showAddOrder) {
+        if (!wasEditing && showAddOrder) {
           setPoForm(prev => ({
             ...prev,
-            vendor: createdVendor._id,
+            vendor: savedVendor._id,
           }));
         }
       }
 
-      if (!showAddEntry && !showAddOrder) {
+      if (wasEditing || (!showAddEntry && !showAddOrder)) {
         fetchData();
       }
     } catch (err) {
-      showAlert(err.response?.data?.message || 'Error creating supplier.');
+      showAlert(err.response?.data?.message || `Error ${isEditingVendor ? 'updating' : 'creating'} supplier.`);
     }
   };
 
@@ -1044,7 +1178,7 @@ const Purchases = () => {
           )}
           {activeTab === 'vendors' && hasPermission(currentUser, 'vendors', 'create') && (
             <button
-              onClick={() => setShowAddVendor(true)}
+              onClick={openCreateVendorModal}
               className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-500 text-white px-4 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 cursor-pointer shadow-lg shadow-blue-500/10 hover:-translate-y-0.5"
             >
               <Plus size={14} /> Register Vendor
@@ -1275,6 +1409,8 @@ const Purchases = () => {
                           <p><span className="font-bold text-slate-400">Email:</span> {ven.email}</p>
                           {ven.phone && <p><span className="font-bold text-slate-400">Phone:</span> {ven.phone}</p>}
                           {ven.gstNumber && <p><span className="font-bold text-slate-400">GSTIN:</span> {ven.gstNumber}</p>}
+                          {(ven.panNumber || ven.panNumner) && <p><span className="font-bold text-slate-400">PAN:</span> {ven.panNumber || ven.panNumner}</p>}
+                          {ven.paymentTerms && <p><span className="font-bold text-slate-400">Payment Type:</span> {ven.paymentTerms}</p>}
                           {formatVendorAddress(ven.billingAddress, ven) && (
                             <p>
                               <span className="font-bold text-slate-400">Billing Address:</span>{' '}
@@ -1320,22 +1456,47 @@ const Purchases = () => {
                         </div>
                       </div>
 
-                      <div className="mt-4 flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => openVendorDetails(ven)}
-                          className="inline-flex items-center gap-1 bg-white hover:bg-blue-50 border border-slate-250 hover:border-blue-300 text-slate-700 hover:text-blue-700 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shadow-sm"
-                        >
-                          <Eye size={12} className="text-blue-500" />
-                          View
-                        </button>
-                        <button
-                          onClick={() => openSupplierLedger(ven)}
-                          className="inline-flex items-center gap-1 bg-white hover:bg-slate-100 border border-slate-250 text-slate-700 hover:text-slate-900 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shadow-sm"
-                        >
-                          <BookOpen size={12} className="text-blue-500" />
-                          Audit Ledger
-                        </button>
+                      <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openVendorDetails(ven)}
+                            className="inline-flex items-center gap-1 bg-white hover:bg-blue-50 border border-slate-250 hover:border-blue-300 text-slate-700 hover:text-blue-700 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shadow-sm"
+                          >
+                            <Eye size={12} className="text-blue-500" />
+                            View
+                          </button>
+                          <button
+                            onClick={() => openSupplierLedger(ven)}
+                            className="inline-flex items-center gap-1 bg-white hover:bg-slate-100 border border-slate-250 text-slate-700 hover:text-slate-900 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shadow-sm"
+                          >
+                            <BookOpen size={12} className="text-blue-500" />
+                            Audit Ledger
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          {hasPermission(currentUser, 'vendors', 'edit') && (
+                            <button
+                              type="button"
+                              onClick={() => openEditVendorModal(ven)}
+                              title="Edit Vendor"
+                              className="p-1.5 bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded-xl cursor-pointer transition-colors"
+                            >
+                              <Edit size={13} />
+                            </button>
+                          )}
+                          {hasPermission(currentUser, 'vendors', 'delete') && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteVendor(ven)}
+                              title="Delete Vendor"
+                              className="p-1.5 bg-white hover:bg-red-50 text-red-500 border border-slate-200 hover:border-red-200 rounded-xl cursor-pointer transition-colors"
+                            >
+                              <Trash size={13} />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   ))
@@ -1355,13 +1516,12 @@ const Purchases = () => {
             className="w-full max-w-2xl bg-white border border-slate-200 rounded-2xl shadow-2xl flex flex-col max-h-[90vh] overflow-hidden text-slate-800 animate-scale-up"
           >
             <div className="flex items-center justify-between px-6 py-4 bg-white">
-              <h3 className="text-base font-bold text-slate-800">Register Supplier Vendor</h3>
+              <h3 className="text-base font-bold text-slate-800">
+                {isEditingVendor ? 'Edit Supplier Vendor' : 'Register Supplier Vendor'}
+              </h3>
               <button
                 type="button"
-                onClick={() => {
-                  setVendorCertFiles(EMPTY_VENDOR_CERTS);
-                  setShowAddVendor(false);
-                }}
+                onClick={closeVendorModal}
                 className="text-slate-400 hover:text-slate-750 cursor-pointer p-1 rounded-lg hover:bg-slate-100 transition-colors"
               >
                 ✕
@@ -1430,7 +1590,7 @@ const Purchases = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-[10px] font-bold text-slate-505 uppercase tracking-wider mb-1.5">GSTIN</label>
                   <input
@@ -1439,6 +1599,16 @@ const Purchases = () => {
                     onChange={(e) => setVendorForm({ ...vendorForm, gstNumber: e.target.value })}
                     className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 transition-colors"
                     placeholder="GSTIN"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-505 uppercase tracking-wider mb-1.5">PAN Number</label>
+                  <input
+                    type="text"
+                    value={vendorForm.panNumber}
+                    onChange={(e) => setVendorForm({ ...vendorForm, panNumber: e.target.value.toUpperCase() })}
+                    className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 uppercase focus:outline-none focus:border-blue-500 transition-colors"
+                    placeholder="ABCDE1234F"
                   />
                 </div>
                 <div>
@@ -1669,26 +1839,62 @@ const Purchases = () => {
               <div className="border-t border-slate-100 pt-4 mt-2">
                 <h4 className="text-[10px] font-extrabold text-blue-650 uppercase tracking-widest mb-3">Certifications (PDF, JPG, PNG)</h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {VENDOR_CERTIFICATIONS.map(({ key, label }) => (
-                    <div key={key}>
-                      <label className="block text-[10px] font-bold text-slate-505 uppercase tracking-wider mb-1.5">{label}</label>
-                      <label className="flex items-center justify-between gap-2 w-full h-10 bg-slate-50 hover:bg-slate-100 border border-dashed border-slate-300 rounded-xl px-3 text-[11px] text-slate-600 cursor-pointer transition-colors">
-                        <span className="truncate font-medium">
-                          {vendorCertFiles[key] ? vendorCertFiles[key].name : 'Upload certificate'}
-                        </span>
-                        <FolderOpen size={14} className="text-blue-500 shrink-0" />
-                        <input
-                          type="file"
-                          accept=".pdf,.png,.jpg,.jpeg"
-                          onChange={(e) => setVendorCertFiles((prev) => ({
-                            ...prev,
-                            [key]: e.target.files?.[0] || null,
-                          }))}
-                          className="hidden"
-                        />
-                      </label>
-                    </div>
-                  ))}
+                  {VENDOR_CERTIFICATIONS.map(({ key, label }) => {
+                    const existingUrl = existingVendorCerts[key];
+                    const isMarkedRemoved = removedVendorCerts.includes(key);
+                    const hasExisting = Boolean(existingUrl && !isMarkedRemoved);
+
+                    return (
+                      <div key={key} className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-[10px] font-bold text-slate-505 uppercase tracking-wider">{label}</label>
+                          {hasExisting && (
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleViewDocument(existingUrl, `${vendorForm.name || 'Vendor'} — ${label}`)}
+                                className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
+                              >
+                                View
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRemovedVendorCerts((prev) => [...prev, key])}
+                                className="text-[10px] font-bold text-red-500 hover:underline cursor-pointer"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <label className="flex items-center justify-between gap-2 w-full h-10 bg-slate-50 hover:bg-slate-100 border border-dashed border-slate-300 rounded-xl px-3 text-[11px] text-slate-600 cursor-pointer transition-colors">
+                          <span className="truncate font-medium">
+                            {vendorCertFiles[key]
+                              ? vendorCertFiles[key].name
+                              : hasExisting
+                                ? 'Uploaded (click to replace)'
+                                : 'Upload certificate'}
+                          </span>
+                          <FolderOpen size={14} className="text-blue-500 shrink-0" />
+                          <input
+                            type="file"
+                            accept=".pdf,.png,.jpg,.jpeg"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0] || null;
+                              setVendorCertFiles((prev) => ({
+                                ...prev,
+                                [key]: file,
+                              }));
+                              if (file) {
+                                setRemovedVendorCerts((prev) => prev.filter((item) => item !== key));
+                              }
+                            }}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1746,10 +1952,7 @@ const Purchases = () => {
             <div className="flex justify-end gap-3 px-6 py-4 bg-slate-50">
               <button
                 type="button"
-                onClick={() => {
-                  setVendorCertFiles(EMPTY_VENDOR_CERTS);
-                  setShowAddVendor(false);
-                }}
+                onClick={closeVendorModal}
                 className="px-4 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-500 text-xs font-semibold cursor-pointer transition-all bg-white"
               >
                 Cancel
@@ -1758,7 +1961,7 @@ const Purchases = () => {
                 type="submit"
                 className="bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-5 py-2.5 text-xs font-semibold cursor-pointer shadow-lg shadow-blue-500/10 transition-colors"
               >
-                Add Vendor
+                {isEditingVendor ? 'Update Vendor' : 'Add Vendor'}
               </button>
             </div>
           </form>
@@ -1791,7 +1994,7 @@ const Purchases = () => {
                     {hasPermission(currentUser, 'vendors', 'create') && (
                       <button
                         type="button"
-                        onClick={() => setShowAddVendor(true)}
+                        onClick={openCreateVendorModal}
                         className="text-[10px] font-bold text-blue-600 hover:text-blue-500 cursor-pointer"
                       >
                         + Add Vendor
@@ -1952,7 +2155,7 @@ const Purchases = () => {
                         {hasPermission(currentUser, 'vendors', 'create') && (
                           <button
                             type="button"
-                            onClick={() => setShowAddVendor(true)}
+                            onClick={openCreateVendorModal}
                             className="text-[10px] font-bold text-blue-600 hover:text-blue-500 cursor-pointer"
                           >
                             + Add Vendor
@@ -2416,273 +2619,21 @@ const Purchases = () => {
           </div>
         )}
 
-      {showPoPreviewModal && selectedPo && (() => {
-        const activeCompany = selectedPo.companyId && typeof selectedPo.companyId === 'object'
-          ? selectedPo.companyId
-          : (companyProfiles.find(p => p._id === selectedPo.companyId) || companyProfiles[0] || {});
-
-        const linkedEntry = entries.find(e => (e.poRef?._id || e.poRef) === selectedPo._id);
-
-        return (
-          <div className="fixed inset-0 bg-slate-955/80 backdrop-blur-sm z-50 flex items-start justify-center p-4 sm:p-6 overflow-y-auto animate-fade-in">
-            <div className="w-full max-w-4xl bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-2xl relative my-8">
-
-              {/* Close Button */}
-              <button
-                onClick={() => {
-                  setShowPoPreviewModal(false);
-                  setSelectedPo(null);
-                }}
-                className="absolute top-6 right-6 text-slate-450 hover:text-slate-700 transition-colors cursor-pointer p-1.5 hover:bg-slate-100 rounded-lg"
-              >
-                <X size={20} />
-              </button>
-
-              {/* Header info */}
-              <div className="pb-6 mb-6">
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="w-2.5 h-2.5 bg-blue-500 rounded-full animate-pulse"></span>
-                  <span className="text-[10px] font-bold text-blue-500 uppercase tracking-widest">OFFICIAL PURCHASE ORDER LIVE PREVIEW</span>
-                </div>
-                <h3 className="text-xl font-black text-slate-900 flex items-center gap-2">
-                  <ShoppingBag size={20} className="text-blue-500" />
-                  PO Document Viewer
-                </h3>
-              </div>
-
-              {/* HIGH FIDELITY PAPER PO SHEET */}
-              <div className="bg-[#FAF9F5] text-black border border-slate-350 p-6 sm:p-10 shadow-2xl rounded-sm space-y-6 select-text max-w-[800px] mx-auto text-left font-sans leading-relaxed">
-
-                {/* Corporate Branding & Meta */}
-                <div className="flex flex-row justify-between items-start gap-4 pb-4 border-b border-slate-300">
-                  <div className="flex items-center gap-3">
-                    {activeCompany.logoSquareUrl ? (
-                      <div className="flex items-center gap-3">
-                        <img
-                          src={resolveAssetUrl(activeCompany.logoSquareUrl)}
-                          alt="Company Logo"
-                          className="w-20 h-20 object-contain"
-                          onError={(e) => { e.target.style.display = 'none'; }}
-                        />
-                        {activeCompany.logoUrl ? (
-                          <img
-                            src={resolveAssetUrl(activeCompany.logoUrl)}
-                            alt="Brand Logo"
-                            className="h-20 object-contain"
-                            onError={(e) => { e.target.style.display = 'none'; }}
-                          />
-                        ) : (
-                          <div>
-                            <h2 className="text-base font-black text-[#002e6e] uppercase tracking-tight">
-                              {activeCompany.companyName || 'CORPORATE PROCUREMENT'}
-                            </h2>
-                            <p className="text-[7.5px] font-bold text-slate-500 tracking-[0.1em] uppercase leading-none">
-                              {activeCompany.gstNumber ? `GSTIN: ${activeCompany.gstNumber} | ` : ''}Official Purchase Requisition
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                    ) : activeCompany.logoUrl ? (
-                      <img
-                        src={resolveAssetUrl(activeCompany.logoUrl)}
-                        alt="Brand Logo"
-                        className="h-20 object-contain"
-                        onError={(e) => { e.target.style.display = 'none'; }}
-                      />
-                    ) : (
-                      <div className="flex items-center gap-3">
-                        <div className="relative w-8 h-8 bg-[#002e6e] flex items-center justify-center font-black text-white text-xs select-none">
-                          {(activeCompany.companyName || 'C')[0]}
-                        </div>
-                        <div>
-                          <h2 className="text-sm font-black text-[#002e6e] uppercase tracking-tight">
-                            {activeCompany.companyName || 'CORPORATE PROCUREMENT'}
-                          </h2>
-                          <p className="text-[7.5px] font-bold text-slate-500 tracking-[0.1em] uppercase leading-none">
-                            {activeCompany.gstNumber ? `GSTIN: ${activeCompany.gstNumber} | ` : ''}Official Purchase Requisition
-                          </p>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Date & PO Info (No Box) */}
-                  <div className="text-[9px] font-bold text-black flex flex-col justify-center gap-1 bg-transparent select-none text-right">
-                    <div>Date : {new Date(selectedPo.createdAt).toLocaleDateString('en-GB')}</div>
-                    <div>PO No : {selectedPo.poNumber}</div>
-                  </div>
-                </div>
-
-                {/* Title */}
-                <h1 className="text-xl font-extrabold text-[#002e6e] text-center uppercase tracking-wide my-2 select-none decoration-double underline">
-                  PURCHASE VOUCHER
-                </h1>
-
-                {/* Vendor & Biller Address Sheets */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-[10px] border-b border-slate-300 pb-4">
-                  {/* Vendor profile */}
-                  <div className="space-y-1 bg-white border border-slate-200 p-3">
-                    <h4 className="font-extrabold text-[#002e6e] uppercase select-none mb-1 text-[9.5px]">Vendor / Supplier Info:</h4>
-                    <p><span className="text-slate-500 font-semibold select-none">Company:</span> <span className="font-bold">{selectedPo.vendor?.name || 'N/A'}</span></p>
-                    <p><span className="text-slate-500 font-semibold select-none">Contact:</span> {selectedPo.vendor?.contactPerson || 'N/A'}</p>
-                    <p><span className="text-slate-500 font-semibold select-none">Email:</span> {selectedPo.vendor?.email || 'N/A'}</p>
-                    <p><span className="text-slate-500 font-semibold select-none">Phone:</span> {selectedPo.vendor?.phone || 'N/A'}</p>
-                    <p><span className="text-slate-500 font-semibold select-none">GSTIN:</span> {selectedPo.vendor?.gstNumber || 'N/A'}</p>
-                    <p><span className="text-slate-500 font-semibold select-none">Address:</span> {selectedPo.vendor?.address || 'N/A'}</p>
-                    {selectedPo.vendor && selectedPo.vendor.bankName && (
-                      <div className="mt-2 bg-[#FAF9F5] p-2 border border-slate-200 text-[9px] text-slate-800 space-y-0.5 select-text">
-                        <p className="font-bold uppercase text-[9px] text-[#002e6e] tracking-wider mb-1 select-none">Supplier Bank Details:</p>
-                        <p><span className="text-slate-500 select-none">Holder:</span> {selectedPo.vendor.accountHolderName || selectedPo.vendor.contactPerson}</p>
-                        <p><span className="text-slate-500 select-none">Bank:</span> {selectedPo.vendor.bankName} | <span className="text-slate-500 select-none">A/c:</span> {selectedPo.vendor.accountNumber}</p>
-                        <p><span className="text-slate-500 select-none">IFSC Code:</span> {selectedPo.vendor.ifscCode}</p>
-                      </div>
-                    )}
-                    <p><span className="text-slate-500 font-semibold select-none">Invoice Number:</span> <span className="font-bold">{(() => {
-                      const linkedEntry = entries.find(e => (e.poRef?._id || e.poRef) === selectedPo._id);
-                      return linkedEntry ? linkedEntry.invoiceNumber : (selectedPo.invoiceNumber || 'N/A');
-                    })()}</span></p>
-                  </div>
-
-                  {/* Corporate headquarters */}
-                  <div className="space-y-1 bg-white border border-slate-200 p-3">
-                    <h4 className="font-extrabold text-[#002e6e] uppercase select-none mb-1 text-[9.5px]">Deliver To (Corporate Billing):</h4>
-                    <p className="font-bold">{activeCompany.companyName}</p>
-                    <p className="text-slate-700 leading-normal">{activeCompany.address}</p>
-                    {activeCompany.mobile && <p><span className="text-slate-500 font-semibold select-none">Mobile No:</span> {activeCompany.mobile}</p>}
-                    <p><span className="text-slate-500 font-semibold select-none">Payment Terms:</span> <span className="font-bold text-slate-800">{selectedPo.vendor?.paymentTerms && !['COD', 'Net 15', 'Net 30', 'Net 60'].includes(selectedPo.vendor.paymentTerms) ? selectedPo.vendor.paymentTerms : 'N/A'}</span></p>
-                    <p><span className="text-slate-500 font-semibold select-none">Requisitioner:</span> Procurement Officer</p>
-                  </div>
-                </div>
-
-                {/* Items breakdown table */}
-                <div className="overflow-x-auto">
-                  <table className="w-full border-collapse border border-black text-[10px] text-black bg-white">
-                    <thead>
-                      <tr className="bg-[#e8e5d3] border-b border-black text-[9px] font-bold text-black select-none">
-                        <th className="border-r border-black p-2 text-center w-10">S.NO</th>
-                        <th className="border-r border-black p-2 text-left">Description Specs</th>
-                        <th className="border-r border-black p-2 text-center w-16">Qty</th>
-                        <th className="border-r border-black p-2 text-right w-24">Unit Price</th>
-                        <th className="border-r border-black p-2 text-center w-14">GST Rate</th>
-                        <th className="p-2 text-right w-28">Total Cost</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(selectedPo.items || []).map((item, index) => {
-                        const qty = item.quantity || item.qty || 1;
-                        const price = item.price || 0;
-                        const taxRate = item.taxRate || 18;
-                        const rowTotal = qty * price;
-
-                        return (
-                          <tr key={index} className="border-b border-slate-200">
-                            <td className="border-r border-black p-2 text-center">{index + 1}</td>
-                            <td className="border-r border-black p-2 text-left font-medium">{item.name}</td>
-                            <td className="border-r border-black p-2 text-center">{qty}</td>
-                            <td className="border-r border-black p-2 text-right">{currencySymbol}{price.toLocaleString()}</td>
-                            <td className="border-r border-black p-2 text-center">{taxRate}%</td>
-                            <td className="p-2 text-right font-semibold">{currencySymbol}{rowTotal.toLocaleString()}</td>
-                          </tr>
-                        );
-                      })}
-
-                      {/* Calculations summary row block */}
-                      <tr className="border-t border-black h-8 text-[9.5px]">
-                        <td colSpan="3" className="border-r border-black p-2 bg-[#fcfbf9]"></td>
-                        <td colSpan="2" className="border-r border-black p-2 text-right font-bold uppercase select-none">Subtotal:</td>
-                        <td className="p-2 text-right font-semibold">
-                          {currencySymbol}{(selectedPo.totalAmount - (selectedPo.taxAmount || 0)).toLocaleString()}
-                        </td>
-                      </tr>
-                      <tr className="border-t border-slate-300 h-8 text-[9.5px]">
-                        <td colSpan="3" className="border-r border-black p-2 bg-[#fcfbf9]"></td>
-                        <td colSpan="2" className="border-r border-black p-2 text-right font-bold uppercase select-none">Tax (GST Amt):</td>
-                        <td className="p-2 text-right font-semibold">
-                          {currencySymbol}{(selectedPo.taxAmount || 0).toLocaleString()}
-                        </td>
-                      </tr>
-                      <tr className="bg-[#e8e5d3] font-bold border-t border-black h-8 text-black text-[10px]">
-                        <td colSpan="3" className="border-r border-black p-2"></td>
-                        <td colSpan="2" className="border-r border-black p-2 text-right uppercase tracking-wider select-none">Grand Total Cost:</td>
-                        <td className="p-2 text-right">{currencySymbol}{selectedPo.totalAmount.toLocaleString()}</td>
-                      </tr>
-                      {linkedEntry && (
-                        <>
-                          <tr className="border-t border-black h-8 text-[9.5px]">
-                            <td colSpan="3" className="border-r border-black p-2 bg-[#fcfbf9]"></td>
-                            <td colSpan="2" className="border-r border-black p-2 text-right font-bold uppercase select-none text-emerald-700">Amount Paid ({linkedEntry.paymentMode || 'Cash'}):</td>
-                            <td className="p-2 text-right font-semibold text-emerald-700">
-                              -{currencySymbol}{(linkedEntry.amountPaid || 0).toLocaleString()}
-                            </td>
-                          </tr>
-                          <tr className="bg-[#e8e5d3] font-bold border-t border-black h-8 text-black text-[10px]">
-                            <td colSpan="3" className="border-r border-black p-2"></td>
-                            <td colSpan="2" className="border-r border-black p-2 text-right uppercase tracking-wider select-none text-red-650">Outstanding Due:</td>
-                            <td className="p-2 text-right text-red-650">{currencySymbol}{(linkedEntry.amountDue || 0).toLocaleString()}</td>
-                          </tr>
-                        </>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Spell-out & signature */}
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-6 text-[9.5px] text-black pt-4 border-t border-slate-300">
-                  <div className="md:col-span-7 space-y-2">
-                    <div>
-                      <p className="text-slate-500 font-semibold uppercase select-none">Amount in Words ({activeCurrency} Speller):</p>
-                      <p className="font-extrabold text-black pr-2">{selectedPo.amountInWords || ''}</p>
-                    </div>
-                    {activeCompany.bankName && (
-                      <div className="pt-2 border-t border-slate-200/60 mt-2 space-y-0.5">
-                        <p className="text-[#002e6e] font-bold uppercase select-none">Payment Bank Details:</p>
-                        <p><span className="text-slate-500">A/c Holder:</span> {activeCompany.accountHolderName}</p>
-                        <p><span className="text-slate-500">Bank:</span> {activeCompany.bankName} | <span className="text-slate-500">A/c No:</span> {activeCompany.accountNumber}</p>
-                        <p><span className="text-slate-500">IFS Code:</span> {activeCompany.ifscCode}</p>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="md:col-span-5 flex flex-col justify-end space-y-1 pl-4 border-l border-slate-200">
-                    <p className="text-slate-500 font-bold uppercase select-none mb-1">Corporate Authorizations</p>
-                    <p className="text-[#333333]"><span className="text-slate-400 select-none">Authorized Signatory</span></p>
-                    <div className="border-t border-dashed border-slate-400 mt-4 pt-1 w-32 text-center text-slate-500 italic select-none">
-                      {activeCompany.companyName || 'Procurement Seal'}
-                    </div>
-                  </div>
-                </div>
-
-              </div>
-
-              {/* Footer Buttons */}
-              <div className="flex justify-end gap-3 mt-6 pt-6">
-                <button
-                  disabled={downloadingPoId === selectedPo._id}
-                  onClick={() => downloadPO(selectedPo._id, selectedPo.poNumber)}
-                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer transition-colors shadow-sm flex items-center gap-2 disabled:opacity-50"
-                >
-                  {downloadingPoId === selectedPo._id ? (
-                    <Loader2 size={13} className="animate-spin" />
-                  ) : (
-                    <Download size={13} />
-                  )}
-                  Download PDF
-                </button>
-                <button
-                  onClick={() => {
-                    setShowPoPreviewModal(false);
-                    setSelectedPo(null);
-                  }}
-                  className="px-5 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-500 hover:text-slate-700 text-xs font-semibold cursor-pointer transition-colors bg-white"
-                >
-                  Close Preview
-                </button>
-              </div>
-
-            </div>
-          </div>
-        );
-      })()}
+      <DocumentPreviewModal
+        isOpen={Boolean(showPoPreviewModal && selectedPo)}
+        onClose={() => {
+          setShowPoPreviewModal(false);
+          setSelectedPo(null);
+        }}
+        title="PO Document Viewer"
+        icon={<ShoppingBag size={20} className="text-blue-500" />}
+        previewEndpoint={selectedPo ? `/purchase-orders/${selectedPo._id}/preview` : ''}
+        downloadEndpoint={selectedPo ? `/purchase-orders/${selectedPo._id}/download?format=pdf` : ''}
+        downloadFilename={`${selectedPo?.poNumber || 'purchase-order'}.pdf`}
+        docxEndpoint={selectedPo ? `/purchase-orders/${selectedPo._id}/download?format=docx` : ''}
+        docxFilename={`${selectedPo?.poNumber || 'purchase-order'}.docx`}
+        closeLabel="Close Preview"
+      />
 
       {/* ================= MODAL: PURCHASE ENTRY SPECS VIEWER ================= */}
       {
@@ -3033,9 +2984,13 @@ const Purchases = () => {
                           <p className="font-bold text-slate-800 mt-0.5">{ven.gstNumber || 'N/A'}</p>
                         </div>
                         <div>
+                          <p className="text-slate-400 font-semibold text-[10px] uppercase">PAN Number</p>
+                          <p className="font-bold text-slate-800 mt-0.5">{ven.panNumber || ven.panNumner || 'N/A'}</p>
+                        </div>
+                        <div>
                           <p className="text-slate-400 font-semibold text-[10px] uppercase">Type of Payment</p>
                           <p className="font-bold text-slate-800 mt-0.5">
-                            {ven.paymentTerms && !['COD', 'Net 15', 'Net 30', 'Net 60'].includes(ven.paymentTerms) ? ven.paymentTerms : 'N/A'}
+                            {ven.paymentTerms || 'N/A'}
                           </p>
                         </div>
                         <div className="col-span-2 bg-white border border-slate-200 rounded-xl p-3 space-y-1">
@@ -3192,6 +3147,24 @@ const Purchases = () => {
               )}
 
               <div className="flex justify-end gap-3 mt-6 pt-4">
+                {hasPermission(currentUser, 'vendors', 'edit') && (
+                  <button
+                    type="button"
+                    onClick={() => openEditVendorModal(ven)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer transition-colors bg-white"
+                  >
+                    <Edit size={13} /> Edit Vendor
+                  </button>
+                )}
+                {hasPermission(currentUser, 'vendors', 'delete') && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteVendor(ven)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-red-200 hover:bg-red-50 text-red-600 text-xs font-bold cursor-pointer transition-colors bg-white"
+                  >
+                    <Trash size={13} /> Delete Vendor
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {

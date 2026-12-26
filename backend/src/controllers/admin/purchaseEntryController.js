@@ -3,7 +3,7 @@ import PurchaseOrder from '../../models/PurchaseOrder.js';
 import Vendor from '../../models/Vendor.js';
 import CompanySetting from '../../models/CompanySetting.js';
 import { postPurchaseEntry, reversePurchaseEntry } from '../../utils/accounting.js';
-import { generatePurchaseVoucherBuffer } from '../../utils/generateInvoice.js';
+import { generatePurchaseVoucherBuffer, generatePurchaseVoucherHtml } from '../../utils/generateInvoice.js';
 import { computePurchaseEntryTotals, priceToWords } from '../../utils/calculations.js';
 
 const escapeRegex = (val) => val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -432,43 +432,68 @@ export const updatePurchaseEntryPayment = async (req, res) => {
   }
 };
 
+async function loadNormalizedPurchaseEntry(id) {
+  const entry = await PurchaseEntry.findById(id)
+    .populate('vendor')
+    .populate('companyId')
+    .populate('poRef', 'poNumber');
+
+  if (!entry) {
+    const err = new Error('Purchase Entry not found.');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const normalised = entry.toObject();
+  if (!normalised.purchaseVoucherNumber) {
+    normalised.purchaseVoucherNumber = `PV-LEGACY-${normalised._id.toString().slice(-6).toUpperCase()}`;
+    normalised.purchaseDate = normalised.createdAt;
+    normalised.invoiceDate = normalised.createdAt;
+    normalised.supplierName = normalised.vendor?.name || 'Legacy Vendor';
+    normalised.supplierGSTIN = normalised.vendor?.gstNumber || '';
+    normalised.supplierMobileNumber = normalised.vendor?.phone || '';
+    normalised.supplierEmail = normalised.vendor?.email || '';
+    normalised.supplierAddress = normalised.vendor?.address || '';
+    normalised.subTotal = normalised.totalAmount || 0;
+    normalised.totalDiscount = 0;
+    normalised.additionalChargesTotal = 0;
+    normalised.grandTotal = normalised.totalAmount || 0;
+    normalised.paymentStatus = normalised.paymentStatus === 'Pending' ? 'Unpaid' : normalised.paymentStatus;
+  }
+
+  return normalised;
+}
+
+// @desc    Get single-source HTML preview for Purchase Voucher (GRN)
+// @route   GET /api/purchase-entries/:id/preview
+// @access  Private
+export const previewPurchaseVoucher = async (req, res) => {
+  try {
+    const normalised = await loadNormalizedPurchaseEntry(req.params.id);
+    const html = await generatePurchaseVoucherHtml(normalised);
+    res.json({
+      html,
+      filename: `Purchase_Voucher_${normalised.purchaseVoucherNumber}.pdf`,
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ message: error.message });
+  }
+};
+
 // @desc    Download Printable PDF Purchase Voucher
 // @route   GET /api/purchase-entries/:id/download
 // @access  Private
 export const downloadPurchaseVoucher = async (req, res) => {
   try {
-    const entry = await PurchaseEntry.findById(req.params.id)
-      .populate('vendor')
-      .populate('companyId');
-
-    if (!entry) {
-      return res.status(404).json({ message: 'Purchase Entry not found.' });
-    }
-
-    // Normalise standard fields if legacy entry is downloaded
-    const normalised = entry.toObject();
-    if (!normalised.purchaseVoucherNumber) {
-      normalised.purchaseVoucherNumber = `PV-LEGACY-${normalised._id.toString().slice(-6).toUpperCase()}`;
-      normalised.purchaseDate = normalised.createdAt;
-      normalised.invoiceDate = normalised.createdAt;
-      normalised.supplierName = normalised.vendor?.name || 'Legacy Vendor';
-      normalised.supplierGSTIN = normalised.vendor?.gstNumber || '';
-      normalised.supplierMobileNumber = normalised.vendor?.phone || '';
-      normalised.supplierEmail = normalised.vendor?.email || '';
-      normalised.supplierAddress = normalised.vendor?.address || '';
-      normalised.subTotal = normalised.totalAmount || 0;
-      normalised.totalDiscount = 0;
-      normalised.additionalChargesTotal = 0;
-      normalised.grandTotal = normalised.totalAmount || 0;
-      normalised.paymentStatus = normalised.paymentStatus === 'Pending' ? 'Unpaid' : normalised.paymentStatus;
-    }
-
+    const { inline } = req.query;
+    const normalised = await loadNormalizedPurchaseEntry(req.params.id);
     const pdfBuffer = await generatePurchaseVoucherBuffer(normalised);
+    const disposition = inline === 'true' || inline === '1' ? 'inline' : 'attachment';
 
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename=Purchase_Voucher_${normalised.purchaseVoucherNumber}.pdf`);
+    res.setHeader('Content-Disposition', `${disposition}; filename=Purchase_Voucher_${normalised.purchaseVoucherNumber}.pdf`);
     res.send(pdfBuffer);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(error.statusCode || 500).json({ message: error.message });
   }
 };

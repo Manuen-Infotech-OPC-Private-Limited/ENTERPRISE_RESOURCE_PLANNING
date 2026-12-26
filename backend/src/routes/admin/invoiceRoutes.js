@@ -6,6 +6,7 @@ import {
   updateInvoicePayment,
   deleteInvoice,
   downloadInvoice,
+  previewInvoice,
   updateInvoice,
 } from '../../controllers/admin/invoiceController.js';
 import { protect, authorizePermission } from '../../middlewares/authMiddleware.js';
@@ -26,5 +27,8 @@ router.route('/:id/payment')
 
 router.route('/:id/download')
   .get(protect, authorizePermission('sales', 'view'), downloadInvoice);
+
+router.route('/:id/preview')
+  .get(protect, authorizePermission('sales', 'view'), previewInvoice);
 
 export default router;

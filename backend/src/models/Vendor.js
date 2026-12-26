@@ -70,6 +70,11 @@ const vendorSchema = new mongoose.Schema(
       type: String,
       trim: true,
     },
+    panNumber: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     panNumner: {
       type: String,
       trim: true

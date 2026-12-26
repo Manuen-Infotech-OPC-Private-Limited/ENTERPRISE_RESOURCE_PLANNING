@@ -1,14 +1,14 @@
-import React, { useEffect, useState, useRef } from 'react';
-import { capturePreviewAsPDF } from '../../utils/capturePreviewAsPDF';
+import React, { useEffect, useState } from 'react';
 import API, { resolveAssetUrl } from '../../services/api';
 import { showAlert } from '../../components/ModalDialog';
+import DocumentPreviewModal from '../../components/DocumentPreviewModal';
 import {
-  Search, 
-  Calendar, 
-  User, 
-  DollarSign, 
-  CheckCircle, 
-  Clock, 
+  Search,
+  Calendar,
+  User,
+  DollarSign,
+  CheckCircle,
+  Clock,
   ArrowUpRight,
   TrendingUp,
   Loader2,
@@ -34,7 +34,7 @@ const Reports = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
-  
+
   // Date Range Filter States
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
@@ -55,10 +55,10 @@ const Reports = () => {
   // Preview & Download States
   const [selectedInvoice, setSelectedInvoice] = useState(null);
   const [showInvoicePreviewModal, setShowInvoicePreviewModal] = useState(false);
-  
+
   const [selectedExpense, setSelectedExpense] = useState(null);
   const [showExpenseVoucherModal, setShowExpenseVoucherModal] = useState(false);
-  
+
   const [selectedPurchaseEntry, setSelectedPurchaseEntry] = useState(null);
   const [showPurchasePreviewModal, setShowPurchasePreviewModal] = useState(false);
 
@@ -71,15 +71,6 @@ const Reports = () => {
   const [selectedCompanyId, setSelectedCompanyId] = useState('');
   const [downloadingExpId, setDownloadingExpId] = useState(null);
   const [downloadingPvId, setDownloadingPvId] = useState(null);
-
-  // Refs for PDF capture of each preview paper sheet
-  const invoicePreviewRef = useRef(null);
-  const expensePreviewRef = useRef(null);
-  const purchasePreviewRef = useRef(null);
-  // Capturing states
-  const [capturingInvPDF, setCapturingInvPDF] = useState(false);
-  const [capturingExpPDF, setCapturingExpPDF] = useState(false);
-  const [capturingPvPDF, setCapturingPvPDF] = useState(false);
 
   const activeCompany = companyProfiles.find(p => p._id === activeCompanyId) || companyProfiles[0];
   const activeCurrency = activeCompany?.currency || 'INR';
@@ -299,7 +290,7 @@ const Reports = () => {
 
   return (
     <div className="flex-1 bg-slate-50 text-slate-800 select-none w-full max-w-full">
-      
+
       {/* Header with Title and CSV download button */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div className="flex items-center gap-3">
@@ -326,7 +317,7 @@ const Reports = () => {
       {/* ── FILTER TOOLBAR ───────────────────────────────────────── */}
       <div className="bg-white border border-slate-200 p-5 rounded-2xl shadow-sm mb-8">
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-          
+
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 flex-1">
             {/* Search Bar */}
             <div className="flex flex-col gap-1.5">
@@ -419,23 +410,23 @@ const Reports = () => {
         </div>
       ) : (
         <div className="space-y-6 animate-fade-in">
-          
+
           {/* ================= TAB 1: EXPENSE REPORT ================= */}
           {activeTab === 'expenses' && (
             <>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Total Expenses logged</span>
+                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1"> Expenses</span>
                   <h3 className="text-2xl font-black text-slate-900">{currencySymbol}{expenseTotal.toLocaleString()}</h3>
                   <p className="text-[10px] text-slate-500 mt-1">Sum of all filtered records</p>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm border-emerald-500/20 hover:border-emerald-500/40 transition-all">
-                  <span className="text-[10px] font-bold text-slate-550 uppercase tracking-wider block mb-1">Total Paid out</span>
+                  <span className="text-[10px] font-bold text-slate-550 uppercase tracking-wider block mb-1">Paid</span>
                   <h3 className="text-2xl font-black text-emerald-600">{currencySymbol}{expensePaid.toLocaleString()}</h3>
                   <p className="text-[10px] text-emerald-500 mt-1">Settled operational payments</p>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm border-amber-500/20 hover:border-amber-500/40 transition-all">
-                  <span className="text-[10px] font-bold text-slate-550 uppercase tracking-wider block mb-1">Remaining / Dues Pending</span>
+                  <span className="text-[10px] font-bold text-slate-550 uppercase tracking-wider block mb-1">Dues</span>
                   <h3 className="text-2xl font-black text-amber-600">{currencySymbol}{expenseRemaining.toLocaleString()}</h3>
                   <p className="text-[10px] text-amber-550 mt-1">Outstanding bills to settle</p>
                 </div>
@@ -448,9 +439,9 @@ const Reports = () => {
                       <tr className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase font-bold text-slate-500 tracking-wider">
                         <th className="px-6 py-4">Expense Details</th>
                         <th className="px-6 py-4">Category</th>
-                        <th className="px-6 py-4">Financials & Method</th>
-                        <th className="px-6 py-4">Status & Dues</th>
-                        <th className="px-6 py-4 text-right">Receipt Voucher</th>
+                        <th className="px-6 py-4">Financials</th>
+                        <th className="px-6 py-4">Status</th>
+                        <th className="px-6 py-4 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-sm">
@@ -480,11 +471,10 @@ const Reports = () => {
                               <p className="text-[10px] text-slate-500 mt-0.5">Paid via {exp.paymentMethod} to {exp.paidTo}</p>
                             </td>
                             <td className="px-6 py-4">
-                              <span className={`inline-flex items-center gap-1.5 text-[9px] font-black px-2.5 py-1 rounded-full border ${
-                                exp.paymentStatus === 'Paid' 
-                                  ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20' 
-                                  : 'bg-amber-500/10 text-amber-600 border-amber-500/20'
-                              }`}>
+                              <span className={`inline-flex items-center gap-1.5 text-[9px] font-black px-2.5 py-1 rounded-full border ${exp.paymentStatus === 'Paid'
+                                ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20'
+                                : 'bg-amber-500/10 text-amber-600 border-amber-500/20'
+                                }`}>
                                 {exp.paymentStatus === 'Paid' ? <CheckCircle size={10} /> : <Clock size={10} />}
                                 {exp.paymentStatus}
                               </span>
@@ -569,14 +559,16 @@ const Reports = () => {
                         <th className="px-6 py-4">Voucher details</th>
                         <th className="px-6 py-4">Supplier / PO Reference</th>
                         <th className="px-6 py-4">Total Amount</th>
-                        <th className="px-6 py-4">Outstanding dues & Status</th>
+                        <th className="px-6 py-4">Paid</th>
+                        <th className="px-6 py-4">Outstanding Dues</th>
+                        <th className="px-6 py-4">Status</th>
                         <th className="px-6 py-4 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-sm">
                       {filteredPurchases.length === 0 ? (
                         <tr>
-                          <td colSpan="5" className="text-center py-16 text-slate-500 font-medium">
+                          <td colSpan="7" className="text-center py-16 text-slate-500 font-medium">
                             No purchase entries located for this filtered range.
                           </td>
                         </tr>
@@ -595,22 +587,25 @@ const Reports = () => {
                             </td>
                             <td className="px-6 py-4">
                               <p className="font-extrabold text-slate-900">{currencySymbol}{(entry.grandTotal || entry.totalAmount || 0).toLocaleString()}</p>
-                              <p className="text-[10px] text-slate-550 mt-0.5">Paid: {currencySymbol}{(entry.amountPaid || 0).toLocaleString()}</p>
                             </td>
                             <td className="px-6 py-4">
-                              <p className={`font-extrabold ${entry.amountDue > 0 ? 'text-red-650' : 'text-emerald-650'}`}>
-                                {currencySymbol}{entry.amountDue.toLocaleString()}
+                              <p className="font-extrabold text-emerald-600">{currencySymbol}{(entry.amountPaid || 0).toLocaleString()}</p>
+                            </td>
+                            <td className="px-6 py-4">
+                              <p className={`font-extrabold ${(entry.amountDue || 0) > 0 ? 'text-red-600' : 'text-emerald-600'}`}>
+                                {currencySymbol}{(entry.amountDue || 0).toLocaleString()}
                               </p>
-                              <p className="text-[10px] mt-0.5">
-                                <span className={`inline-flex text-[9px] font-black px-2 py-0.5 rounded-full border ${entry.paymentStatus === 'Paid'
-                                  ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20'
-                                  : entry.paymentStatus === 'Partial'
-                                    ? 'bg-amber-500/10 text-amber-600 border-amber-500/20'
-                                    : 'bg-red-500/10 text-red-600 border-red-500/20'
-                                  }`}>
-                                  {entry.paymentStatus}
-                                </span>
-                              </p>
+                            </td>
+                            <td className="px-6 py-4">
+                              <span className={`inline-flex items-center gap-1.5 text-[10px] font-black px-2.5 py-1 rounded-full border ${entry.paymentStatus === 'Paid'
+                                ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20'
+                                : entry.paymentStatus === 'Partial'
+                                  ? 'bg-amber-500/10 text-amber-600 border-amber-500/20'
+                                  : 'bg-red-500/10 text-red-600 border-red-500/20'
+                                }`}>
+                                {entry.paymentStatus === 'Paid' ? <CheckCircle size={11} /> : <Clock size={11} />}
+                                {entry.paymentStatus || 'Unpaid'}
+                              </span>
                             </td>
                             <td className="px-6 py-4 text-right">
                               <div className="flex items-center justify-end gap-2">
@@ -778,657 +773,69 @@ const Reports = () => {
       )}
 
       {/* ================= MODAL: IN-BROWSER TAX INVOICE LIVE VIEWER ================= */}
-      {showInvoicePreviewModal && selectedInvoice && (() => {
-        const activeBiller = (selectedInvoice.companyId && typeof selectedInvoice.companyId === 'object' && selectedInvoice.companyId.companyName)
-          ? selectedInvoice.companyId
-          : companyProfiles.find(c => c._id === selectedCompanyId) || companyProfiles[0] || {};
+      <DocumentPreviewModal
+        isOpen={Boolean(showInvoicePreviewModal && selectedInvoice)}
+        onClose={() => {
+          setShowInvoicePreviewModal(false);
+          setSelectedInvoice(null);
+        }}
+        title="Tax Invoice Preview"
+        icon={<FileText size={20} className="text-blue-500" />}
+        previewEndpoint={
+          selectedInvoice
+            ? `/invoices/${selectedInvoice._id}/preview?companyId=${selectedInvoice.companyId?._id || selectedInvoice.companyId || selectedCompanyId || ''}`
+            : ''
+        }
+        downloadEndpoint={
+          selectedInvoice
+            ? `/invoices/${selectedInvoice._id}/download?format=pdf&companyId=${selectedInvoice.companyId?._id || selectedInvoice.companyId || selectedCompanyId || ''}`
+            : ''
+        }
+        downloadFilename={`${selectedInvoice?.invoiceNumber || 'invoice'}.pdf`}
+        docxEndpoint={
+          selectedInvoice
+            ? `/invoices/${selectedInvoice._id}/download?format=docx&companyId=${selectedInvoice.companyId?._id || selectedInvoice.companyId || selectedCompanyId || ''}`
+            : ''
+        }
+        docxFilename={`${selectedInvoice?.invoiceNumber || 'invoice'}.docx`}
+        closeLabel="Close Preview"
+      />
 
-        const summary = selectedInvoice.summary || {};
-        const itemsList = summary.items || [];
-        const totalAmountVal = Number(summary.totalAmount || 0);
-        const taxAmountVal   = Number(summary.taxAmount || 0);
-        const cgstVal        = Number(summary.cgstAmount || 0);
-        const sgstVal        = Number(summary.sgstAmount || 0);
-        const baseAmountVal  = Number(summary.baseAmount || 0);
-        const totalQuantity  = Number(summary.totalQuantity || 0);
-        const amountPaidVal  = Number(summary.amountPaid || 0);
-        const amountDueVal   = Number(summary.amountDue || 0);
+      <DocumentPreviewModal
+        isOpen={Boolean(showExpenseVoucherModal && selectedExpense)}
+        onClose={() => {
+          setShowExpenseVoucherModal(false);
+          setSelectedExpense(null);
+        }}
+        title="Expense Voucher Preview"
+        icon={<FileText size={20} className="text-blue-500" />}
+        previewEndpoint={selectedExpense ? `/expenses/${selectedExpense._id}/preview` : ''}
+        downloadEndpoint={selectedExpense ? `/expenses/${selectedExpense._id}/download` : ''}
+        downloadFilename={
+          selectedExpense
+            ? `Expense_Voucher_${selectedExpense.voucherNo || `EXP-${selectedExpense._id.slice(-6).toUpperCase()}`}.pdf`
+            : 'expense-voucher.pdf'
+        }
+        closeLabel="Close"
+      />
 
-        return (
-          <div className="fixed inset-0 bg-slate-955/40 backdrop-blur-sm z-50 flex items-start justify-center p-4 sm:p-6 overflow-y-auto animate-fade-in">
-            <div className="w-full max-w-4xl bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-2xl relative my-8">
-              
-              <button
-                onClick={() => {
-                  setShowInvoicePreviewModal(false);
-                  setSelectedInvoice(null);
-                }}
-                className="absolute top-6 right-6 text-slate-550 hover:text-slate-805 transition-colors cursor-pointer p-1.5 hover:bg-slate-100 rounded-lg"
-              >
-                <X size={20} />
-              </button>
-
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 mb-6 border-b border-slate-200">
-                <div>
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="w-2.5 h-2.5 bg-emerald-500 rounded-full animate-pulse"></span>
-                    <span className="text-[10px] font-bold text-emerald-600 uppercase tracking-widest font-mono">Tax Invoice Live Preview</span>
-                  </div>
-                  <h3 className="text-lg font-black text-slate-850 flex items-center gap-2">
-                    <FileText size={20} className="text-blue-500" />
-                    Tax Invoice Preview
-                  </h3>
-                </div>
-              </div>
-
-              {/* PAPER SHEET */}
-              <div ref={invoicePreviewRef} className="bg-[#FAF9F5] text-black border border-slate-350 p-6 sm:p-12 shadow-2xl rounded-sm space-y-6 select-text max-w-[800px] mx-auto text-left font-sans leading-relaxed">
-                
-                <div className="flex flex-row justify-between items-start gap-4 pb-4">
-                  <div>
-                    {activeBiller.logoSquareUrl ? (
-                      <div className="flex items-center gap-3">
-                        <img 
-                          src={resolveAssetUrl(activeBiller.logoSquareUrl)} 
-                          alt="Company Logo" 
-                          className="w-20 h-20 object-contain"
-                          onError={(e) => { e.target.style.display = 'none'; }}
-                        />
-                        {activeBiller.logoUrl ? (
-                          <img 
-                            src={resolveAssetUrl(activeBiller.logoUrl)} 
-                            alt="Brand Logo" 
-                            className="h-20 object-contain"
-                            onError={(e) => { e.target.style.display = 'none'; }}
-                          />
-                        ) : (
-                          <h2 className="text-sm font-bold text-[#002e6e]">{activeBiller.companyName}</h2>
-                        )}
-                      </div>
-                    ) : activeBiller.logoUrl ? (
-                      <img 
-                        src={resolveAssetUrl(activeBiller.logoUrl)} 
-                        alt="Brand Logo" 
-                        className="h-20 object-contain"
-                        onError={(e) => { e.target.style.display = 'none'; }}
-                      />
-                    ) : (
-                      <div className="flex items-center gap-3">
-                        <div className="relative w-8 h-8 bg-[#002e6e] flex items-center justify-center">
-                          <div className="absolute top-1.5 w-2 h-2 bg-[#2fa64f] rounded-full"></div>
-                          <div className="absolute bottom-1 w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-b-[8px] border-b-white"></div>
-                          <div className="absolute bottom-1 w-1.5 h-2.5 bg-[#2fa64f]"></div>
-                        </div>
-                        <div>
-                          <h2 className="text-[17px] font-black text-[#002e6e] leading-none select-none tracking-tight">{activeBiller.companyName?.toUpperCase() || '—'}</h2>
-                          <div className="h-[1.5px] bg-[#002e6e] mt-1.5 w-32"></div>
-                          <div className="h-[1.5px] bg-[#2fa64f] mt-[1px] w-32"></div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Date & Invoice Info (No Box) */}
-                  <div className="text-[10px] font-bold text-black flex flex-col justify-center gap-1 bg-transparent select-none text-right">
-                    <div>Date : {new Date(selectedInvoice.invoiceDate || selectedInvoice.createdAt).toLocaleDateString('en-GB')}</div>
-                    <div>Invoice No : {selectedInvoice.invoiceNumber || 'N/A'}</div>
-                  </div>
-                </div>
-
-                <h1 className="text-2xl font-black text-[#00b4d8] text-center uppercase tracking-wider my-4 select-none">
-                  INVOICE
-                </h1>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-[10px] text-black">
-                  <div className="border border-[#cccccc] rounded-none overflow-hidden flex flex-col bg-white">
-                    <div className="bg-[#e8e5d3] border-b border-[#cccccc] px-3 py-1 text-[9px] font-bold text-black uppercase select-none">
-                      FROM
-                    </div>
-                    <div className="p-3 leading-relaxed space-y-1">
-                      <p className="font-bold text-[10.5px] text-black uppercase">{activeBiller.companyName}</p>
-                      <p className="text-[#333333] whitespace-pre-line">{activeBiller.companyAddress || activeBiller.address || 'Address N/A'}</p>
-                      <p className="text-[#333333]">Mobile No : {activeBiller.companyPhone || activeBiller.mobile || 'N/A'}</p>
-                      <p className="text-[#333333]">GST No : {activeBiller.gstNumber || 'N/A'}</p>
-                    </div>
-                  </div>
-
-                  <div className="border border-[#cccccc] rounded-none overflow-hidden flex flex-col bg-white">
-                    <div className="bg-[#e8e5d3] border-b border-[#cccccc] px-3 py-1 text-[9px] font-bold text-black uppercase select-none">
-                      BILL TO
-                    </div>
-                    <div className="p-3 leading-relaxed space-y-1">
-                      <p className="font-bold text-[10.5px] text-black uppercase">{selectedInvoice.customerName || 'N/A'}</p>
-                      <p className="text-[#333333] whitespace-pre-line">{selectedInvoice.customerAddress || 'N/A'}</p>
-                      <p className="text-[#333333]">GST NO : {selectedInvoice.customerGst || 'N/A'}</p>
-                      <p className="text-[#333333]">Phone No : {selectedInvoice.customerPhone || 'N/A'}</p>
-                      <p className="text-[#333333]">Mobile No : {selectedInvoice.customerPhone || 'N/A'}</p>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full border-collapse border border-black text-[10px] text-black bg-white">
-                    <thead>
-                      <tr className="bg-[#e8e5d3] border-b border-black text-[9px] font-bold text-black select-none">
-                        <th className="border-r border-black p-2 text-center w-12">S NO</th>
-                        <th className="border-r border-black p-2 text-left">Description of Services</th>
-                        <th className="border-r border-black p-2 text-center w-24">HSN Code</th>
-                        <th className="border-r border-black p-2 text-center w-24">Quantity</th>
-                        <th className="p-2 text-right w-28">Amount</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-black">
-                      {itemsList.map((item, idx) => {
-                        const itemBaseAmount = item.subtotal ?? 0;
-                        return (
-                          <tr key={idx} className="h-7">
-                            <td className="border-r border-black p-2 text-center">{idx + 1}</td>
-                            <td className="border-r border-black p-2 text-left">{item.name}</td>
-                            <td className="border-r border-black p-2 text-center">{activeBiller.defaultHsnCode || 'N/A'}</td>
-                            <td className="border-r border-black p-2 text-center">{item.qty} Months</td>
-                            <td className="p-2 text-right">{itemBaseAmount.toLocaleString()}/-</td>
-                          </tr>
-                        );
-                      })}
-                      <tr className="h-7 font-bold text-black">
-                        <td className="border-r border-black p-2"></td>
-                        <td className="border-r border-black p-2 text-left">CGST (9%)</td>
-                        <td className="border-r border-black p-2"></td>
-                        <td className="border-r border-black p-2"></td>
-                        <td className="p-2 text-right">{cgstVal.toLocaleString()}/-</td>
-                      </tr>
-                      <tr className="h-7 font-bold text-black">
-                        <td className="border-r border-black p-2"></td>
-                        <td className="border-r border-black p-2 text-left">SGST (9%)</td>
-                        <td className="border-r border-black p-2"></td>
-                        <td className="border-r border-black p-2"></td>
-                        <td className="p-2 text-right">{sgstVal.toLocaleString()}/-</td>
-                      </tr>
-                      <tr className="bg-[#e8e5d3] font-bold border-t border-black h-7 text-black">
-                        <td className="border-r border-black p-2 text-left">Total:</td>
-                        <td className="border-r border-black p-2"></td>
-                        <td className="border-r border-black p-2"></td>
-                        <td className="border-r border-black p-2 text-center">{totalQuantity} Months</td>
-                        <td className="p-2 text-right">{totalAmountVal.toLocaleString()}/-</td>
-                      </tr>
-                      {amountPaidVal > 0 && (
-                        <>
-                          <tr className="font-bold border-t border-black h-7 text-black">
-                            <td className="border-r border-black p-2 text-left text-emerald-700">Amount Paid:</td>
-                            <td className="border-r border-black p-2"></td>
-                            <td className="border-r border-black p-2"></td>
-                            <td className="border-r border-black p-2"></td>
-                            <td className="p-2 text-right text-emerald-700">-{amountPaidVal.toLocaleString()}/-</td>
-                          </tr>
-                          <tr className="bg-[#e8e5d3] font-bold border-t border-black h-7 text-black">
-                            <td className="border-r border-black p-2 text-left text-red-650">Amount Due:</td>
-                            <td className="border-r border-black p-2"></td>
-                            <td className="border-r border-black p-2"></td>
-                            <td className="border-r border-black p-2"></td>
-                            <td className="p-2 text-right text-red-650">{amountDueVal.toLocaleString()}/-</td>
-                          </tr>
-                        </>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-                <div className="space-y-1">
-                  <p className="text-[9.5px] font-bold text-black select-none">GST Tax Summary</p>
-                  <table className="w-full border-collapse border border-black text-[9px] text-black bg-white">
-                    <thead>
-                      <tr className="bg-[#e8e5d3] border-b border-black font-bold text-black select-none">
-                        <th className="border-r border-black p-1.5 text-center w-20">HSN</th>
-                        <th className="border-r border-black p-1.5 text-right">Amount</th>
-                        <th className="border-r border-black p-1.5 text-right">CGST (9%)</th>
-                        <th className="border-r border-black p-1.5 text-right">SGST (9%)</th>
-                        <th className="p-1.5 text-right">Total Tax Amount</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-black">
-                      <tr className="h-6">
-                        <td className="border-r border-black p-1.5 text-center">{activeBiller.defaultHsnCode || 'N/A'}</td>
-                        <td className="border-r border-black p-1.5 text-right">{baseAmountVal.toLocaleString()}/-</td>
-                        <td className="border-r border-black p-1.5 text-right">{cgstVal.toLocaleString()}/-</td>
-                        <td className="border-r border-black p-1.5 text-right">{sgstVal.toLocaleString()}/-</td>
-                        <td className="p-1.5 text-right">{taxAmountVal.toLocaleString()}/-</td>
-                      </tr>
-                      <tr className="bg-[#e8e5d3] font-bold h-6 text-black">
-                        <td className="border-r border-black p-1.5 text-center">Total</td>
-                        <td className="border-r border-black p-1.5 text-right">{baseAmountVal.toLocaleString()}/-</td>
-                        <td className="border-r border-black p-1.5 text-right">{cgstVal.toLocaleString()}/-</td>
-                        <td className="border-r border-black p-1.5 text-right">{sgstVal.toLocaleString()}/-</td>
-                        <td className="p-1.5 text-right">{taxAmountVal.toLocaleString()}/-</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-6 text-[10px] text-black pt-4 border-t border-slate-200">
-                  {/* Banking Details (Left - 6 cols) */}
-                  <div className="md:col-span-6 space-y-1">
-                    <h5 className="font-bold text-black uppercase tracking-wide select-none">Company's Bank Details</h5>
-                    <div className="pl-2 space-y-0.5 text-slate-800">
-                      <p><span className="text-slate-500 select-none">A/c Holder's Name :</span> <span className="font-bold text-black">{activeBiller.accountHolderName || 'N/A'}</span></p>
-                      <p><span className="text-slate-500 select-none">Bank Name :</span> <span className="font-semibold text-black">{activeBiller.bankName || 'N/A'}</span></p>
-                      <p><span className="text-slate-500 select-none">Account No :</span> <span className="font-bold text-black tracking-wider">{activeBiller.bankAccountNumber || activeBiller.accountNumber || 'N/A'}</span></p>
-                      <p><span className="text-slate-500 select-none">Branch & IFS Code :</span> <span className="font-bold text-black">{activeBiller.ifscCode || 'N/A'}</span></p>
-                    </div>
-                  </div>
-
-                  {/* Amount in words (Right - 6 cols) */}
-                  <div className="md:col-span-6 space-y-1 md:pl-6 md:border-l md:border-slate-200">
-                    <p className="text-slate-500 font-medium select-none">Total Amount (in words):</p>
-                    <p className="font-bold text-black pr-4">{summary.amountInWords || ''}</p>
-                  </div>
-                </div>
-
-                <div className="border border-black rounded-none overflow-hidden bg-white">
-                  <div className="bg-[#e8e5d3] border-b border-black text-center py-1 text-[9px] font-bold text-black select-none">
-                    Note
-                  </div>
-                  <p className="text-[9px] text-[#333333] italic text-center py-2 px-4 whitespace-pre-line leading-relaxed">
-                    {activeBiller.noteText || 'Thank you for your business!'}
-                  </p>
-                </div>
-
-              </div>
-
-              <div className="flex justify-end gap-3 mt-6 pt-6 bg-slate-50 rounded-b-3xl">
-                <button
-                  onClick={() => capturePreviewAsPDF(
-                    invoicePreviewRef.current,
-                    selectedInvoice.invoiceNumber || 'invoice',
-                    () => setCapturingInvPDF(true),
-                    () => setCapturingInvPDF(false)
-                  )}
-                  disabled={capturingInvPDF}
-                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all shadow-sm"
-                >
-                  <Download size={14} />
-                  {capturingInvPDF ? 'Capturing...' : 'Download PDF'}
-                </button>
-                <button
-                  onClick={() => downloadInvoice(selectedInvoice._id, selectedInvoice.invoiceNumber, 'docx')}
-                  disabled={downloadingId === selectedInvoice._id}
-                  className="px-5 py-2.5 rounded-xl bg-[#4f46e5] hover:bg-[#4338ca] disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all shadow-sm"
-                >
-                  <Download size={14} />
-                  {downloadingId === selectedInvoice._id && downloadType === 'docx' ? 'Downloading...' : 'Download Word'}
-                </button>
-                <button
-                  onClick={() => {
-                    setShowInvoicePreviewModal(false);
-                    setSelectedInvoice(null);
-                  }}
-                  className="px-5 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-600 hover:text-slate-800 text-xs font-semibold cursor-pointer transition-colors"
-                >
-                  Close Preview
-                </button>
-              </div>
-
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* ================= MODAL: EXPENSE PAYMENT VOUCHER LIVE VIEWER ================= */}
-      {showExpenseVoucherModal && selectedExpense && (() => {
-        const activeCompany = selectedExpense.companyId && typeof selectedExpense.companyId === 'object'
-          ? selectedExpense.companyId
-          : (companyProfiles.find(p => p._id === selectedExpense.companyId) || companyProfiles[0] || {});
-
-        return (
-          <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-start justify-center p-4 sm:p-6 overflow-y-auto animate-fade-in">
-            <div className="w-full max-w-4xl bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-2xl relative my-8">
-
-              <button
-                onClick={() => {
-                  setShowExpenseVoucherModal(false);
-                  setSelectedExpense(null);
-                }}
-                className="absolute top-6 right-6 text-slate-400 hover:text-slate-850 transition-colors cursor-pointer p-1.5 hover:bg-slate-50 rounded-lg"
-              >
-                <X size={20} />
-              </button>
-
-              <div className="pb-6 mb-6">
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="w-2.5 h-2.5 bg-blue-500 rounded-full animate-pulse"></span>
-                  <span className="text-[10px] font-bold text-blue-600 uppercase tracking-widest font-mono">OFFICIAL EXPENSE PAYMENT VOUCHER PREVIEW</span>
-                </div>
-                  <h3 className="text-lg font-black text-slate-850 flex items-center gap-2">
-                  <DollarSign size={20} className="text-blue-500" />
-                  Expense Voucher Preview
-                </h3>
-              </div>
-
-              {/* PAPER SHEET */}
-              <div ref={expensePreviewRef} className="bg-white text-black border border-slate-350 p-6 sm:p-10 shadow-2xl rounded-sm space-y-5 select-text max-w-[800px] mx-auto text-left font-sans leading-relaxed">
-
-                <div className="flex flex-row justify-between items-start gap-4 pb-4">
-                  <div>
-                    {activeCompany.logoSquareUrl ? (
-                      <div className="flex items-center gap-3">
-                        <img 
-                          src={resolveAssetUrl(activeCompany.logoSquareUrl)} 
-                          alt="Company Logo" 
-                          className="w-20 h-20 object-contain"
-                          onError={(e) => { e.target.style.display = 'none'; }}
-                        />
-                        {activeCompany.logoUrl ? (
-                          <img 
-                            src={resolveAssetUrl(activeCompany.logoUrl)} 
-                            alt="Brand Logo" 
-                            className="h-20 object-contain"
-                            onError={(e) => { e.target.style.display = 'none'; }}
-                          />
-                        ) : (
-                          <h2 className="text-sm font-bold text-[#002e6e]">{activeCompany.companyName}</h2>
-                        )}
-                      </div>
-                    ) : activeCompany.logoUrl ? (
-                      <img 
-                        src={resolveAssetUrl(activeCompany.logoUrl)} 
-                        alt="Brand Logo" 
-                        className="h-20 object-contain"
-                        onError={(e) => { e.target.style.display = 'none'; }}
-                      />
-                    ) : (
-                      <h2 className="text-[17px] font-black text-[#002e6e] uppercase tracking-tight">{activeCompany.companyName}</h2>
-                    )}
-                  </div>
-                  {/* Voucher Date & Payment Status (No Box) */}
-                  <div className="text-[10px] font-bold text-black flex flex-col justify-center gap-1 bg-transparent select-none text-right">
-                    <div>Voucher Date : {new Date(selectedExpense.date).toLocaleDateString('en-GB')}</div>
-                    <div>Payment Status: {selectedExpense.paymentStatus}</div>
-                  </div>
-                </div>
-
-                <h1 className="text-xl font-black text-slate-900 text-center uppercase tracking-wider my-4 select-none border-b border-black pb-2">
-                  PAYMENT VOUCHER
-                </h1>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-[10px] text-black">
-                  <div className="space-y-1 leading-relaxed">
-                    <p className="font-bold text-[10.5px] text-black uppercase">PAID TO / DEBTOR:</p>
-                    <p className="text-[#333333] font-semibold">{selectedExpense.paidTo}</p>
-                    <p className="text-[#333333]">Category: {selectedExpense.category?.name || 'Unclassified'}</p>
-                  </div>
-                  <div className="space-y-1 leading-relaxed">
-                    <p className="font-bold text-[10.5px] text-black uppercase">ISSUED BY (CREDITOR):</p>
-                    <p className="text-[#333333] font-semibold">{activeCompany.companyName}</p>
-                    <p className="text-[#333333]">GSTIN: {activeCompany.gstNumber || 'N/A'}</p>
-                  </div>
-                </div>
-
-                <table className="w-full border-collapse border border-black text-[10px] text-black bg-white">
-                  <thead>
-                    <tr className="bg-[#e8e5d3] border-b border-black text-[9px] font-bold text-black select-none">
-                      <th className="border-r border-black p-2 text-center w-12">S NO</th>
-                      <th className="border-r border-black p-2 text-left">Description / Particulars</th>
-                      <th className="border-r border-black p-2 text-center w-28">Payment Method</th>
-                      <th className="p-2 text-right w-28">Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr className="h-20">
-                      <td className="border-r border-black p-2 text-center">1</td>
-                      <td className="border-r border-black p-2 text-left valign-top">
-                        <p className="font-bold">{selectedExpense.title}</p>
-                        <p className="text-slate-500 mt-1 italic text-[9px]">{selectedExpense.notes || 'No notes allocated.'}</p>
-                      </td>
-                      <td className="border-r border-black p-2 text-center">{selectedExpense.paymentMethod}</td>
-                      <td className="p-2 text-right font-bold">{currencySymbol}{selectedExpense.amount.toLocaleString()}/-</td>
-                    </tr>
-                    <tr className="bg-[#e8e5d3] font-bold border-t border-black h-8 text-black">
-                      <td className="border-r border-black p-2"></td>
-                      <td className="border-r border-black p-2 text-left">TOTAL PAID OUT VALUE:</td>
-                      <td className="border-r border-black p-2"></td>
-                      <td className="p-2 text-right font-black">{currencySymbol}{selectedExpense.amount.toLocaleString()}/-</td>
-                    </tr>
-                  </tbody>
-                </table>
-
-                <div className="space-y-1 text-[10px] pt-4">
-                  <p className="text-slate-500 font-medium select-none">Amount in words ({activeCompany.currency || activeCurrency} Speller):</p>
-                  <p className="font-bold text-black">{selectedExpense.amountInWords || ''}</p>
-                </div>
-
-                <div className="pt-8 flex justify-between text-[10px] font-bold select-none text-black">
-                  <div>
-                    <div className="w-36 border-b border-black mt-8"></div>
-                    <p className="text-center mt-1">Receiver's Signature</p>
-                  </div>
-                  <div>
-                    <div className="w-36 border-b border-black mt-8"></div>
-                    <p className="text-center mt-1">Authorized Signatory</p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-3 mt-6 pt-6">
-                <button
-                  disabled={capturingExpPDF}
-                  onClick={() => capturePreviewAsPDF(
-                    expensePreviewRef.current,
-                    selectedExpense.voucherNo || `EXP-${selectedExpense._id.slice(-6).toUpperCase()}`,
-                    () => setCapturingExpPDF(true),
-                    () => setCapturingExpPDF(false)
-                  )}
-                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer transition-colors shadow-sm flex items-center gap-2 disabled:opacity-50"
-                >
-                  {capturingExpPDF ? (
-                    <Loader2 size={13} className="animate-spin" />
-                  ) : (
-                    <Download size={13} />
-                  )}
-                  {capturingExpPDF ? 'Capturing...' : 'Download PDF'}
-                </button>
-                <button
-                  onClick={() => {
-                    setShowExpenseVoucherModal(false);
-                    setSelectedExpense(null);
-                  }}
-                  className="px-5 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-600 hover:text-slate-800 text-xs font-semibold cursor-pointer transition-colors"
-                >
-                  Close
-                </button>
-              </div>
-
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* ================= MODAL: PURCHASE ENTRY SPECS VIEWER ================= */}
-      {showPurchasePreviewModal && selectedPurchaseEntry && (() => {
-        const activeCompany = companyProfiles[0] || {};
-        return (
-          <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-start justify-center p-4 sm:p-6 overflow-y-auto animate-fade-in">
-            <div className="w-full max-w-4xl bg-white border border-slate-200 rounded-3xl p-6 sm:p-8 shadow-2xl relative my-8">
-
-              <button
-                onClick={() => {
-                  setShowPurchasePreviewModal(false);
-                  setSelectedPurchaseEntry(null);
-                }}
-                className="absolute top-6 right-6 text-slate-400 hover:text-slate-850 transition-colors cursor-pointer p-1.5 hover:bg-slate-50 rounded-lg"
-              >
-                <X size={20} />
-              </button>
-
-              <div className="pb-6 mb-6">
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="w-2.5 h-2.5 bg-indigo-500 rounded-full animate-pulse"></span>
-                  <span className="text-[10px] font-bold text-indigo-650 uppercase tracking-widest font-mono">SUPPLIER GOODS RECEIVED NOTE PREVIEW</span>
-                </div>
-                <h3 className="text-lg font-black text-slate-850 flex items-center gap-2">
-                  <Landmark size={20} className="text-blue-500" />
-                  Purchase Entry Detail
-                </h3>
-              </div>
-
-              {/* PAPER SHEET */}
-              <div ref={purchasePreviewRef} className="bg-[#FAF9F5] text-black border border-slate-350 p-6 sm:p-12 shadow-2xl rounded-sm space-y-6 select-text max-w-[800px] mx-auto text-left font-sans leading-relaxed">
-                
-                <div className="flex flex-row justify-between items-start gap-4 pb-4">
-                  <div>
-                    {activeCompany.logoSquareUrl ? (
-                      <div className="flex items-center gap-3">
-                        <img 
-                          src={resolveAssetUrl(activeCompany.logoSquareUrl)} 
-                          alt="Company Logo" 
-                          className="w-20 h-20 object-contain"
-                          onError={(e) => { e.target.style.display = 'none'; }}
-                        />
-                        {activeCompany.logoUrl ? (
-                          <img 
-                            src={resolveAssetUrl(activeCompany.logoUrl)} 
-                            alt="Brand Logo" 
-                            className="h-20 object-contain"
-                            onError={(e) => { e.target.style.display = 'none'; }}
-                          />
-                        ) : (
-                          <h2 className="text-sm font-bold text-[#002e6e]">{activeCompany.companyName}</h2>
-                        )}
-                      </div>
-                    ) : activeCompany.logoUrl ? (
-                      <img 
-                        src={resolveAssetUrl(activeCompany.logoUrl)} 
-                        alt="Brand Logo" 
-                        className="h-20 object-contain"
-                        onError={(e) => { e.target.style.display = 'none'; }}
-                      />
-                    ) : (
-                      <h2 className="text-[17px] font-black text-[#002e6e] uppercase tracking-tight">{activeCompany.companyName}</h2>
-                    )}
-                  </div>
-                  {/* Date & Invoice Info (No Box) */}
-                  <div className="text-[10px] font-bold text-black flex flex-col justify-center gap-1 bg-transparent select-none text-right">
-                    <div>Received Date : {new Date(selectedPurchaseEntry.purchaseDate || selectedPurchaseEntry.createdAt).toLocaleDateString('en-GB')}</div>
-                    <div>Supplier Ref: {selectedPurchaseEntry.invoiceNumber}</div>
-                  </div>
-                </div>
-
-                <h1 className="text-xl font-black text-slate-900 text-center uppercase tracking-wider my-4 select-none border-b border-black pb-2">
-                  GOODS RECEIVED NOTE (GRN)
-                </h1>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-[10px] text-black">
-                  <div className="space-y-1">
-                    <p className="font-bold text-[10.5px] text-black uppercase">SUPPLIER VENDOR DETAILS:</p>
-                    <p className="text-[#333333] font-semibold">{selectedPurchaseEntry.supplierName || selectedPurchaseEntry.vendor?.name}</p>
-                    {selectedPurchaseEntry.supplierGSTIN && <p className="text-[#333333]">GSTIN: {selectedPurchaseEntry.supplierGSTIN}</p>}
-                    <p className="text-[#333333]">Email: {selectedPurchaseEntry.supplierEmail || selectedPurchaseEntry.vendor?.email}</p>
-                  </div>
-                  <div className="space-y-1">
-                    <p className="font-bold text-[10.5px] text-black uppercase">DELIVERED TO (RECEIVER):</p>
-                    <p className="text-[#333333] font-semibold">{activeCompany.companyName}</p>
-                    <p className="text-[#333333]">GSTIN: {activeCompany.gstNumber}</p>
-                    <p className="text-[#333333]">PO Reference: {selectedPurchaseEntry.poRef?.poNumber || 'Direct Purchase / No PO'}</p>
-                  </div>
-                </div>
-
-                {/* Items */}
-                <table className="w-full border-collapse border border-black text-[10px] text-black bg-white">
-                  <thead>
-                    <tr className="bg-[#e8e5d3] border-b border-black text-[9px] font-bold text-black select-none">
-                      <th className="border-r border-black p-2 text-center w-12">S NO</th>
-                      <th className="border-r border-black p-2 text-left">Description of Goods / Assets</th>
-                      <th className="border-r border-black p-2 text-center w-24">Quantity & Unit</th>
-                      <th className="border-r border-black p-2 text-right">Discount</th>
-                      <th className="p-2 text-right w-28">Total Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-black">
-                    {(selectedPurchaseEntry.items || []).map((item, idx) => (
-                      <tr key={idx} className="h-8">
-                        <td className="border-r border-black p-2 text-center">{idx + 1}</td>
-                        <td className="border-r border-black p-2 text-left">
-                          <p className="font-semibold">{item.name}</p>
-                          <p className="text-[8.5px] text-slate-500 font-mono">Code: {item.code || 'N/A'}</p>
-                        </td>
-                        <td className="border-r border-black p-2 text-center">{item.quantity} {item.unit || 'Pcs'}</td>
-                        <td className="border-r border-black p-2 text-right">{currencySymbol}{(item.discountAmount || 0).toLocaleString()}/-</td>
-                        <td className="p-2 text-right font-semibold">{currencySymbol}{(item.totalItemAmount || 0).toLocaleString()}/-</td>
-                      </tr>
-                    ))}
-                    <tr className="bg-[#e8e5d3] font-bold border-t border-black h-8 text-black">
-                      <td className="border-r border-black p-2"></td>
-                      <td className="border-r border-black p-2 text-left">TOTAL INVOICE VALUE:</td>
-                      <td className="border-r border-black p-2"></td>
-                      <td className="border-r border-black p-2"></td>
-                      <td className="p-2 text-right font-black">{currencySymbol}{(selectedPurchaseEntry.grandTotal || selectedPurchaseEntry.totalAmount || 0).toLocaleString()}/-</td>
-                    </tr>
-                  </tbody>
-                </table>
-
-                {/* Amount in Words — left side, above payment summary */}
-                <div className="pt-3 border-t border-slate-200 text-[10px] text-black">
-                  <p className="text-slate-500 font-medium select-none">Grand Total (in words):</p>
-                  <p className="font-bold text-black mt-0.5">
-                    {selectedPurchaseEntry.amountInWords || ''}
-                  </p>
-                </div>
-
-                {/* Payment Bank Details — left, below Amount in Words */}
-                <div className="text-[10px] text-black space-y-0.5 pt-1">
-                  <p className="font-bold text-black uppercase tracking-wide select-none">Payment Bank Details</p>
-                  <div className="pl-2 space-y-0.5 text-slate-800">
-                    <p><span className="text-slate-500 select-none">A/c Holder's Name :</span> <span className="font-bold text-black">{activeCompany.accountHolderName || 'N/A'}</span></p>
-                    <p><span className="text-slate-500 select-none">Bank Name :</span> <span className="font-semibold text-black">{activeCompany.bankName || 'N/A'}</span></p>
-                    <p><span className="text-slate-500 select-none">Account No :</span> <span className="font-bold text-black tracking-wider">{activeCompany.bankAccountNumber || activeCompany.accountNumber || 'N/A'}</span></p>
-                    <p><span className="text-slate-500 select-none">Branch &amp; IFS Code :</span> <span className="font-bold text-black">{activeCompany.ifscCode || 'N/A'}</span></p>
-                  </div>
-                </div>
-
-                {/* Payment summary details inside paper */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-slate-200 text-[10px] text-black bg-white">
-                  <div>
-                    <p className="font-bold text-[#333333] uppercase">Payment Status:</p>
-                    <p className="text-slate-650 mt-1">Status: <span className="font-bold">{selectedPurchaseEntry.paymentStatus}</span></p>
-                    <p className="text-slate-655">Due Date: {selectedPurchaseEntry.dueDate ? new Date(selectedPurchaseEntry.dueDate).toLocaleDateString() : 'Immediate'}</p>
-                  </div>
-                  <div>
-                    <p className="font-bold text-[#333333] uppercase">Balances Outstanding Breakdown:</p>
-                    <p className="text-slate-650 mt-1">Amount Paid: {currencySymbol}{selectedPurchaseEntry.amountPaid.toLocaleString()}/-</p>
-                    <p className="text-slate-655">Amount Due (Outstanding Dues): <span className="text-red-500 font-bold">{currencySymbol}{selectedPurchaseEntry.amountDue.toLocaleString()}/-</span></p>
-                  </div>
-                </div>
-
-
-              </div>
-
-              <div className="flex justify-end gap-3 mt-6 pt-6">
-                <button
-                  onClick={() => capturePreviewAsPDF(
-                    purchasePreviewRef.current,
-                    selectedPurchaseEntry.purchaseVoucherNumber || 'purchase-voucher',
-                    () => setCapturingPvPDF(true),
-                    () => setCapturingPvPDF(false)
-                  )}
-                  disabled={capturingPvPDF}
-                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all shadow-sm"
-                >
-                  <Download size={14} />
-                  {capturingPvPDF ? 'Capturing...' : 'Download Voucher PDF'}
-                </button>
-                <button
-                  onClick={() => {
-                    setShowPurchasePreviewModal(false);
-                    setSelectedPurchaseEntry(null);
-                  }}
-                  className="px-5 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-600 hover:text-slate-800 text-xs font-semibold cursor-pointer transition-colors"
-                >
-                  Close
-                </button>
-              </div>
-
-            </div>
-          </div>
-        );
-      })()}
+      <DocumentPreviewModal
+        isOpen={Boolean(showPurchasePreviewModal && selectedPurchaseEntry)}
+        onClose={() => {
+          setShowPurchasePreviewModal(false);
+          setSelectedPurchaseEntry(null);
+        }}
+        title="Purchase Entry Detail"
+        icon={<Landmark size={20} className="text-blue-500" />}
+        previewEndpoint={selectedPurchaseEntry ? `/purchase-entries/${selectedPurchaseEntry._id}/preview` : ''}
+        downloadEndpoint={selectedPurchaseEntry ? `/purchase-entries/${selectedPurchaseEntry._id}/download` : ''}
+        downloadFilename={
+          selectedPurchaseEntry
+            ? `Purchase_Voucher_${selectedPurchaseEntry.purchaseVoucherNumber || 'purchase-voucher'}.pdf`
+            : 'purchase-voucher.pdf'
+        }
+        closeLabel="Close"
+      />
 
       {/* ================= DOCUMENT VIEWER MODAL ================= */}
       {showDocViewer && (

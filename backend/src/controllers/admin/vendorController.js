@@ -100,6 +100,8 @@ export const createVendor = async (req, res) => {
       email,
       phone,
       gstNumber,
+      panNumber,
+      panNumner,
       paymentTerms,
       bankName,
       accountNumber,
@@ -129,12 +131,13 @@ export const createVendor = async (req, res) => {
       billingAddress: resolvedAddresses.billingAddress,
       shippingSameAsBilling: resolvedAddresses.shippingSameAsBilling,
       shippingAddress: resolvedAddresses.shippingAddress,
-      gstNumber,
-      paymentTerms,
-      bankName,
-      accountNumber,
-      ifscCode,
-      accountHolderName,
+      gstNumber: trimString(gstNumber),
+      panNumber: trimString(panNumber || panNumner),
+      paymentTerms: trimString(paymentTerms),
+      bankName: trimString(bankName),
+      accountNumber: trimString(accountNumber),
+      ifscCode: trimString(ifscCode),
+      accountHolderName: trimString(accountHolderName),
       ...certifications,
     });
 
@@ -226,17 +229,15 @@ export const updateVendor = async (req, res) => {
       contactPerson,
       email,
       phone,
-      address,
-      country,
-      state,
-      city,
-      pincode,
       gstNumber,
+      panNumber,
+      panNumner,
       paymentTerms,
       bankName,
       accountNumber,
       ifscCode,
       accountHolderName,
+      removeCertifications,
     } = req.body;
 
     const vendor = await Vendor.findById(req.params.id);
@@ -244,14 +245,33 @@ export const updateVendor = async (req, res) => {
       return res.status(404).json({ message: 'Vendor not found' });
     }
 
-    vendor.name = name || vendor.name;
+    if (name !== undefined) {
+      const trimmedName = trimString(name);
+      if (!trimmedName) {
+        return res.status(400).json({ message: 'Vendor name is required' });
+      }
+      if (trimmedName !== vendor.name) {
+        const duplicate = await Vendor.findOne({ name: trimmedName, _id: { $ne: vendor._id } });
+        if (duplicate) {
+          return res.status(400).json({ message: 'Vendor with this name already exists' });
+        }
+      }
+      vendor.name = trimmedName;
+    }
+
     if (category !== undefined) vendor.category = trimString(category);
-    vendor.contactPerson = contactPerson || vendor.contactPerson;
-    vendor.email = email || vendor.email;
-    vendor.phone = phone || vendor.phone;
+    if (contactPerson !== undefined) vendor.contactPerson = trimString(contactPerson);
+    if (email !== undefined) {
+      const trimmedEmail = trimString(email);
+      if (!trimmedEmail) {
+        return res.status(400).json({ message: 'Vendor email is required' });
+      }
+      vendor.email = trimmedEmail;
+    }
+    if (phone !== undefined) vendor.phone = trimString(phone);
 
     const resolvedAddresses = resolveVendorAddresses(req.body, vendor);
-    vendor.address = resolvedAddresses.address || vendor.address;
+    vendor.address = resolvedAddresses.address;
     vendor.country = resolvedAddresses.country;
     vendor.state = resolvedAddresses.state;
     vendor.city = resolvedAddresses.city;
@@ -260,14 +280,36 @@ export const updateVendor = async (req, res) => {
     vendor.shippingSameAsBilling = resolvedAddresses.shippingSameAsBilling;
     vendor.shippingAddress = resolvedAddresses.shippingAddress;
 
-    vendor.gstNumber = gstNumber || vendor.gstNumber;
-    vendor.paymentTerms = paymentTerms || vendor.paymentTerms;
-    
-    // Explicitly update bank account details if they are provided, otherwise keep existing values
-    if (bankName !== undefined) vendor.bankName = bankName;
-    if (accountNumber !== undefined) vendor.accountNumber = accountNumber;
-    if (ifscCode !== undefined) vendor.ifscCode = ifscCode;
-    if (accountHolderName !== undefined) vendor.accountHolderName = accountHolderName;
+    if (gstNumber !== undefined) vendor.gstNumber = trimString(gstNumber);
+    if (panNumber !== undefined || panNumner !== undefined) {
+      vendor.panNumber = trimString(panNumber !== undefined ? panNumber : panNumner);
+    }
+    if (paymentTerms !== undefined) vendor.paymentTerms = trimString(paymentTerms);
+
+    if (bankName !== undefined) vendor.bankName = trimString(bankName);
+    if (accountNumber !== undefined) vendor.accountNumber = trimString(accountNumber);
+    if (ifscCode !== undefined) vendor.ifscCode = trimString(ifscCode);
+    if (accountHolderName !== undefined) vendor.accountHolderName = trimString(accountHolderName);
+
+    if (removeCertifications) {
+      let keysToRemove = [];
+      if (Array.isArray(removeCertifications)) {
+        keysToRemove = removeCertifications;
+      } else if (typeof removeCertifications === 'string') {
+        try {
+          const parsed = JSON.parse(removeCertifications);
+          if (Array.isArray(parsed)) keysToRemove = parsed;
+        } catch {
+          keysToRemove = removeCertifications.split(',').map((s) => s.trim()).filter(Boolean);
+        }
+      }
+      keysToRemove.forEach((k) => {
+        const urlField = CERT_FILE_FIELD_MAP[k] || (Object.values(CERT_FILE_FIELD_MAP).includes(k) ? k : null);
+        if (urlField) {
+          vendor[urlField] = '';
+        }
+      });
+    }
 
     Object.assign(vendor, extractCertificationUrls(req.files));
 
