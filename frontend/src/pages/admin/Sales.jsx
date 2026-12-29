@@ -61,13 +61,23 @@ const Sales = () => {
   const [filterMonth, setFilterMonth] = useState('All');
   const [filterYear, setFilterYear] = useState('All');
 
-  const activeCompanyId = localStorage.getItem('selectedCompanyId');
-  const activeCompany = companyProfiles.find(p => p._id === activeCompanyId) || companyProfiles[0];
+  const [activeCompanyId, setActiveCompanyId] = useState(
+    () => localStorage.getItem('selectedCompanyId') || ''
+  );
+  const effectiveCompanyId = activeCompanyId || companyProfiles[0]?._id || '';
+  const activeCompany = companyProfiles.find(p => p._id === effectiveCompanyId) || companyProfiles[0];
   const activeCurrency = activeCompany?.currency || 'INR';
   const currencySymbol = '';
 
+  const getDocCompanyId = (doc) => String(doc?.companyId?._id || doc?.companyId || '');
+
+  const companyCustomers = customers.filter(cust => {
+    if (!effectiveCompanyId) return true;
+    return getDocCompanyId(cust) === String(effectiveCompanyId);
+  });
+
   const filteredInvoices = invoices.filter(inv => {
-    const matchCompany = !activeCompanyId || (inv.companyId?._id || inv.companyId) === activeCompanyId;
+    const matchCompany = !effectiveCompanyId || getDocCompanyId(inv) === String(effectiveCompanyId);
     if (!matchCompany) return false;
 
     const invDate = new Date(inv.invoiceDate || inv.createdAt);
@@ -116,7 +126,6 @@ const Sales = () => {
   const [customerSearch, setCustomerSearch] = useState('');
   const [showExportModal, setShowExportModal] = useState(false);
   const [selectedInvoiceForExport, setSelectedInvoiceForExport] = useState(null);
-  const [selectedCompanyId, setSelectedCompanyId] = useState('');
   const [selectedInvoice, setSelectedInvoice] = useState(null);
   const [showPreviewModal, setShowPreviewModal] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
@@ -152,43 +161,87 @@ const Sales = () => {
   // Download state for invoice buttons
   const [downloadingInvId, setDownloadingInvId] = useState(null);
 
-  useEffect(() => {
-    const syncUser = () => {
-      const stored = getStoredUser();
-      if (stored) setUser(stored);
-    };
-    syncUser();
-    window.addEventListener('user-updated', syncUser);
-    fetchData();
-    return () => window.removeEventListener('user-updated', syncUser);
-  }, []);
-
-  const fetchData = async () => {
+  const fetchData = async (companyIdOverride = activeCompanyId) => {
     try {
       setLoading(true);
-      const [invRes, prodRes, settingsRes, custRes] = await Promise.all([
-        API.get('/invoices'),
-        API.get('/products'),
+      const [settingsRes, prodRes] = await Promise.all([
         API.get('/settings'),
-        API.get('/customers'),
+        API.get('/products'),
+      ]);
+      setCompanyProfiles(settingsRes.data);
+      setProducts(prodRes.data);
+
+      const resolvedCompanyId =
+        companyIdOverride ||
+        localStorage.getItem('selectedCompanyId') ||
+        settingsRes.data[0]?._id ||
+        '';
+      const reqParams = resolvedCompanyId ? { params: { companyId: resolvedCompanyId } } : undefined;
+
+      const [invRes, custRes] = await Promise.all([
+        API.get('/invoices', reqParams),
+        API.get('/customers', reqParams),
       ]);
       setInvoices(invRes.data);
-      setProducts(prodRes.data);
-      setCompanyProfiles(settingsRes.data);
       setCustomers(custRes.data || []);
-      if (settingsRes.data && settingsRes.data.length > 0) {
-        const activeId = localStorage.getItem('selectedCompanyId') || settingsRes.data[0]._id;
-        setInvoiceForm(prev => ({
-          ...prev,
-          companyId: activeId
-        }));
+
+      if (resolvedCompanyId && resolvedCompanyId !== activeCompanyId) {
+        setActiveCompanyId(resolvedCompanyId);
       }
+
+      const scopedCustomers = resolvedCompanyId
+        ? (custRes.data || []).filter((c) => getDocCompanyId(c) === String(resolvedCompanyId))
+        : (custRes.data || []);
+      const validCustomerIds = new Set(scopedCustomers.map((c) => String(c._id)));
+
+      setInvoiceForm(prev => {
+        const hasValidCustomer = !prev.customer || validCustomerIds.has(String(prev.customer));
+        return {
+          ...prev,
+          companyId: resolvedCompanyId || prev.companyId,
+          customer: hasValidCustomer ? prev.customer : '',
+        };
+      });
     } catch (err) {
       console.error('Error fetching sales details:', err);
     } finally {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    const syncUser = () => {
+      const stored = getStoredUser();
+      if (stored) setUser(stored);
+    };
+    const handleCompanyChange = () => {
+      const nextCompanyId = localStorage.getItem('selectedCompanyId') || '';
+      setActiveCompanyId(nextCompanyId);
+      setIsEditing(false);
+      setEditingId(null);
+      setShowAddInvoice(false);
+      setIsEditingCustomer(false);
+      setEditingCustomerId(null);
+      setShowAddCustomer(false);
+      setShowCustomerDetailsModal(false);
+      setCustomerDetailsData(null);
+      setShowExportModal(false);
+      setSelectedInvoiceForExport(null);
+      setShowPreviewModal(false);
+      setSelectedInvoice(null);
+    };
+    syncUser();
+    window.addEventListener('user-updated', syncUser);
+    window.addEventListener('company-changed', handleCompanyChange);
+    return () => {
+      window.removeEventListener('user-updated', syncUser);
+      window.removeEventListener('company-changed', handleCompanyChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    fetchData(activeCompanyId);
+  }, [activeCompanyId]);
 
   // Download invoice via unified download endpoint with format and dynamic companyId selection
   const downloadInvoice = async (id, invoiceNumber, format = 'pdf', companyId = '') => {
@@ -239,7 +292,12 @@ const Sales = () => {
       setInvoiceForm((prev) => ({ ...prev, customer: '' }));
       return;
     }
-    const matched = customers.find((c) => c._id === customerId);
+    const targetCompanyId = invoiceForm.companyId || effectiveCompanyId;
+    const matched = customers.find(
+      (c) =>
+        c._id === customerId &&
+        (!targetCompanyId || getDocCompanyId(c) === String(targetCompanyId))
+    );
     if (!matched) return;
     setInvoiceForm((prev) => ({
       ...prev,
@@ -290,14 +348,17 @@ const Sales = () => {
   const handleCustomerSubmit = async (e) => {
     e.preventDefault();
     try {
-      const payload = {
-        ...customerForm,
-        ...(activeCompanyId ? { companyId: activeCompanyId } : {}),
-      };
       if (isEditingCustomer && editingCustomerId) {
-        await API.put(`/customers/${editingCustomerId}`, payload);
+        await API.put(`/customers/${editingCustomerId}`, customerForm);
       } else {
-        await API.post('/customers', payload);
+        if (!effectiveCompanyId) {
+          showAlert('Please select a company before creating a customer.');
+          return;
+        }
+        await API.post('/customers', {
+          ...customerForm,
+          companyId: effectiveCompanyId,
+        });
       }
       setCustomerForm(EMPTY_CUSTOMER_FORM);
       setIsEditingCustomer(false);
@@ -343,7 +404,7 @@ const Sales = () => {
     setShowCustomerDetailsModal(true);
     try {
       const res = await API.get(`/customers/${customer._id}/details`, {
-        params: { companyId: activeCompanyId || undefined },
+        params: { companyId: effectiveCompanyId || undefined },
       });
       setCustomerDetailsData(res.data);
     } catch (err) {
@@ -369,7 +430,7 @@ const Sales = () => {
     return matched.map((inv) => `${inv.invoiceNumber}`).join(', ');
   };
 
-  const filteredCustomers = customers.filter((cust) => {
+  const filteredCustomers = companyCustomers.filter((cust) => {
     const q = customerSearch.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -431,9 +492,20 @@ const Sales = () => {
     try {
       setLoading(true);
       if (isEditing) {
-        await API.put(`/invoices/${editingId}`, invoiceForm);
+        const updatePayload = { ...invoiceForm };
+        delete updatePayload.companyId;
+        await API.put(`/invoices/${editingId}`, updatePayload);
       } else {
-        await API.post('/invoices', invoiceForm);
+        const targetCompanyId = invoiceForm.companyId || effectiveCompanyId;
+        if (!targetCompanyId) {
+          showAlert('Please select a company before creating an invoice.');
+          setLoading(false);
+          return;
+        }
+        await API.post('/invoices', {
+          ...invoiceForm,
+          companyId: targetCompanyId,
+        });
       }
       setInvoiceForm({
         customer: '',
@@ -444,7 +516,7 @@ const Sales = () => {
         customerAddress: '',
         customerGst: '',
         amountPaid: '0',
-        companyId: localStorage.getItem('selectedCompanyId') || companyProfiles[0]?._id || '',
+        companyId: effectiveCompanyId,
         items: [{ name: '', quantity: 1, price: '', discount: 0, taxRate: 18 }],
       });
       setIsEditing(false);
@@ -516,7 +588,7 @@ const Sales = () => {
       customerAddress: '',
       customerGst: '',
       amountPaid: '0',
-      companyId: localStorage.getItem('selectedCompanyId') || companyProfiles[0]?._id || '',
+      companyId: effectiveCompanyId,
       items: [{ name: '', quantity: 1, price: '', discount: 0, taxRate: 18 }],
     });
   };
@@ -734,7 +806,6 @@ const Sales = () => {
                           <button
                             onClick={() => {
                               setSelectedInvoice(inv);
-                              setSelectedCompanyId(inv.companyId?._id || inv.companyId || companyProfiles[0]?._id || '');
                               setShowPreviewModal(true);
                             }}
                             className="inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-slate-700 px-2.5 py-1.5 rounded-xl text-xs font-bold tracking-wide transition-all cursor-pointer"
@@ -742,26 +813,29 @@ const Sales = () => {
                             <Eye size={13} className="text-slate-500" />
                             View
                           </button>
-                          <button
-                            onClick={() => handleEditInvoice(inv)}
-                            className="inline-flex items-center gap-1 bg-white hover:bg-slate-50 border border-slate-200 text-blue-650 px-2.5 py-1.5 rounded-xl text-xs font-bold tracking-wide transition-all cursor-pointer shadow-sm"
-                            title="Edit Invoice"
-                          >
-                            <Edit size={13} className="text-blue-500" />
-                            Edit
-                          </button>
-                          <button
-                            onClick={() => handleDeleteInvoice(inv._id)}
-                            className="inline-flex items-center gap-1 bg-white hover:bg-slate-55 border border-slate-200 text-red-650 px-2.5 py-1.5 rounded-xl text-xs font-bold tracking-wide transition-all cursor-pointer shadow-sm"
-                            title="Delete Invoice"
-                          >
-                            <Trash size={13} className="text-red-500" />
-                            Delete
-                          </button>
+                          {hasPermission(user, 'sales', 'edit') && (
+                            <button
+                              onClick={() => handleEditInvoice(inv)}
+                              className="inline-flex items-center gap-1 bg-white hover:bg-slate-50 border border-slate-200 text-blue-650 px-2.5 py-1.5 rounded-xl text-xs font-bold tracking-wide transition-all cursor-pointer shadow-sm"
+                              title="Edit Invoice"
+                            >
+                              <Edit size={13} className="text-blue-500" />
+                              Edit
+                            </button>
+                          )}
+                          {hasPermission(user, 'sales', 'delete') && (
+                            <button
+                              onClick={() => handleDeleteInvoice(inv._id)}
+                              className="inline-flex items-center gap-1 bg-white hover:bg-slate-55 border border-slate-200 text-red-650 px-2.5 py-1.5 rounded-xl text-xs font-bold tracking-wide transition-all cursor-pointer shadow-sm"
+                              title="Delete Invoice"
+                            >
+                              <Trash size={13} className="text-red-500" />
+                              Delete
+                            </button>
+                          )}
                           <button
                             onClick={() => {
                               setSelectedInvoiceForExport(inv);
-                              setSelectedCompanyId(inv.companyId?._id || inv.companyId || companyProfiles[0]?._id || '');
                               setShowExportModal(true);
                             }}
                             className="inline-flex items-center gap-1.5 text-xs text-blue-600 hover:text-blue-500 font-semibold cursor-pointer"
@@ -772,21 +846,25 @@ const Sales = () => {
                       </td>
                       <td className="px-6 py-4">
                         {inv.amountDue > 0 ? (
-                          <div className="flex items-center gap-2 max-w-[160px]">
-                            <input
-                              type="number"
-                              placeholder="Record Pay"
-                              value={payReceiptVal[inv._id] || ''}
-                              onChange={(e) => setPayReceiptVal({ ...payReceiptVal, [inv._id]: e.target.value })}
-                              className="w-20 bg-white border border-slate-200 rounded px-2 py-1 text-xs focus:outline-none focus:border-blue-500 text-slate-800"
-                            />
-                            <button
-                              onClick={() => handleRecordSalesPayment(inv._id)}
-                              className="bg-emerald-600 hover:bg-emerald-500 text-white rounded px-2.5 py-1 text-xs font-bold transition-all cursor-pointer"
-                            >
-                              Log
-                            </button>
-                          </div>
+                          hasPermission(user, 'sales', 'pay') ? (
+                            <div className="flex items-center gap-2 max-w-[160px]">
+                              <input
+                                type="number"
+                                placeholder="Record Pay"
+                                value={payReceiptVal[inv._id] || ''}
+                                onChange={(e) => setPayReceiptVal({ ...payReceiptVal, [inv._id]: e.target.value })}
+                                className="w-20 bg-white border border-slate-200 rounded px-2 py-1 text-xs focus:outline-none focus:border-blue-500 text-slate-800"
+                              />
+                              <button
+                                onClick={() => handleRecordSalesPayment(inv._id)}
+                                className="bg-emerald-600 hover:bg-emerald-500 text-white rounded px-2.5 py-1 text-xs font-bold transition-all cursor-pointer"
+                              >
+                                Log
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-slate-400 font-medium">Due</span>
+                          )
                         ) : (
                           <span className="inline-flex items-center gap-1 text-xs text-emerald-600 font-bold bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
                             Paid Settled
@@ -827,7 +905,9 @@ const Sales = () => {
               <div className="col-span-full text-center py-12 text-slate-400 font-medium text-xs">
                 {customers.length === 0
                   ? 'No customers registered yet. Click "Add Customer" to create one.'
-                  : 'No customers matching your search.'}
+                  : companyCustomers.length === 0
+                    ? 'No customers registered for the selected company.'
+                    : 'No customers matching your search.'}
               </div>
             ) : (
               filteredCustomers.map((cust) => (
@@ -892,7 +972,7 @@ const Sales = () => {
                               customerAddress: buildCustomerAddressLine(cust) || '',
                               customerGst: cust.gstNumber || '',
                               amountPaid: '0',
-                              companyId: localStorage.getItem('selectedCompanyId') || companyProfiles[0]?._id || '',
+                              companyId: getDocCompanyId(cust) || effectiveCompanyId,
                               items: [{ name: '', quantity: 1, price: '', discount: 0, taxRate: 18 }],
                             });
                             setShowAddInvoice(true);
@@ -1090,20 +1170,26 @@ const Sales = () => {
                   <h4 className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-2">
                     <User size={12} className="text-blue-500" /> Client Billing Details
                   </h4>
-                  {customers.length > 0 && (
-                    <select
-                      value={invoiceForm.customer || ''}
-                      onChange={(e) => selectSavedCustomer(e.target.value)}
-                      className="h-8 bg-white border border-slate-200 rounded-lg px-2.5 text-[11px] text-slate-700 font-medium focus:outline-none focus:border-blue-500 cursor-pointer"
-                    >
-                      <option value="">-- Select Saved Customer (Optional) --</option>
-                      {customers.map((c) => (
-                        <option key={c._id} value={c._id}>
-                          {c.name}{c.companyName ? ` (${c.companyName})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                  {(() => {
+                    const invFormCompanyId = invoiceForm.companyId || effectiveCompanyId;
+                    const invoiceCustomers = customers.filter(
+                      (c) => !invFormCompanyId || getDocCompanyId(c) === String(invFormCompanyId)
+                    );
+                    return invoiceCustomers.length > 0 && (
+                      <select
+                        value={invoiceForm.customer || ''}
+                        onChange={(e) => selectSavedCustomer(e.target.value)}
+                        className="h-8 bg-white border border-slate-200 rounded-lg px-2.5 text-[11px] text-slate-700 font-medium focus:outline-none focus:border-blue-500 cursor-pointer"
+                      >
+                        <option value="">-- Select Saved Customer (Optional) --</option>
+                        {invoiceCustomers.map((c) => (
+                          <option key={c._id} value={c._id}>
+                            {c.name}{c.companyName ? ` (${c.companyName})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    );
+                  })()}
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -1356,7 +1442,7 @@ const Sales = () => {
               </div>
               <h3 className="text-lg font-black text-slate-900">Export Invoice</h3>
               <p className="text-xs text-slate-655 mt-2 leading-relaxed">
-                Generate and download tax invoice <span className="font-semibold text-slate-800">{selectedInvoiceForExport.invoiceNumber}</span>. Select a billing company profile below to dynamically compile its styling, branding, and billing details onto the document.
+                Generate and download tax invoice <span className="font-semibold text-slate-800">{selectedInvoiceForExport.invoiceNumber}</span> using its assigned billing company profile.
               </p>
             </div>
 
@@ -1365,23 +1451,21 @@ const Sales = () => {
                 <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-2">
                   Billing Company Profile
                 </label>
-                <select
-                  value={selectedCompanyId}
-                  onChange={(e) => setSelectedCompanyId(e.target.value)}
-                  className="w-full bg-white border border-slate-200 rounded-xl px-4 py-3 text-xs text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
-                >
-                  <option value="">-- Use Default / System Registered --</option>
-                  {companyProfiles.map((p) => (
-                    <option key={p._id} value={p._id}>
-                      {p.companyName} ({p.gstNumber})
-                    </option>
-                  ))}
-                </select>
+                <div className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs text-slate-700 font-semibold">
+                  {(() => {
+                    const invCompId = getDocCompanyId(selectedInvoiceForExport);
+                    const comp = companyProfiles.find((p) => p._id === invCompId) || selectedInvoiceForExport.companyId;
+                    if (comp && typeof comp === 'object') {
+                      return `${comp.companyName || 'Company'}${comp.gstNumber ? ` (${comp.gstNumber})` : ''}`;
+                    }
+                    return 'Invoice Company Profile';
+                  })()}
+                </div>
               </div>
 
               <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row gap-3">
                 <button
-                  onClick={() => downloadInvoice(selectedInvoiceForExport._id, selectedInvoiceForExport.invoiceNumber, 'pdf', selectedCompanyId)}
+                  onClick={() => downloadInvoice(selectedInvoiceForExport._id, selectedInvoiceForExport.invoiceNumber, 'pdf', getDocCompanyId(selectedInvoiceForExport))}
                   disabled={downloadingInvId === selectedInvoiceForExport._id}
                   className="flex-1 bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-4 py-3 text-xs font-semibold cursor-pointer shadow-lg shadow-blue-500/10 flex items-center justify-center gap-2 transition-all disabled:opacity-50"
                 >
@@ -1399,7 +1483,7 @@ const Sales = () => {
                 </button>
 
                 <button
-                  onClick={() => downloadInvoice(selectedInvoiceForExport._id, selectedInvoiceForExport.invoiceNumber, 'docx', selectedCompanyId)}
+                  onClick={() => downloadInvoice(selectedInvoiceForExport._id, selectedInvoiceForExport.invoiceNumber, 'docx', getDocCompanyId(selectedInvoiceForExport))}
                   disabled={downloadingInvId === selectedInvoiceForExport._id}
                   className="flex-1 bg-slate-100 hover:bg-slate-200/80 text-slate-700 border border-slate-200 rounded-xl px-4 py-3 text-xs font-semibold cursor-pointer flex items-center justify-center gap-2 transition-all disabled:opacity-50"
                 >

@@ -1,10 +1,39 @@
+import mongoose from 'mongoose';
 import PurchaseOrder from '../../models/PurchaseOrder.js';
 import PurchaseEntry from '../../models/PurchaseEntry.js';
 import Vendor from '../../models/Vendor.js';
 import CompanySetting from '../../models/CompanySetting.js';
+import { ROLES } from '../../superAdmin/permissions.js';
 import { generatePurchaseOrderBuffer, generatePurchaseOrderHtml } from '../../utils/generateInvoice.js';
 import { computePurchaseOrderTotals, priceToWords } from '../../utils/calculations.js';
 import asyncHandler from 'express-async-handler';
+
+const canAccessCompany = (user, companyId) => {
+  if (!user || !companyId) return false;
+  if (user.role === ROLES.SUPER_ADMIN) return true;
+  return (user.allowedCompanies || []).some(
+    (id) => String(id._id || id) === String(companyId)
+  );
+};
+
+const validateCompanyAccess = async (user, companyId) => {
+  if (!companyId || !mongoose.Types.ObjectId.isValid(companyId)) {
+    const err = new Error('A valid company ID is required.');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!canAccessCompany(user, companyId)) {
+    const err = new Error('Access denied for this company.');
+    err.statusCode = 403;
+    throw err;
+  }
+  const companyExists = await CompanySetting.exists({ _id: companyId });
+  if (!companyExists) {
+    const err = new Error('Company not found.');
+    err.statusCode = 404;
+    throw err;
+  }
+};
 
 // Helper to generate a unique PO number
 const generatePONumber = async (companyId) => {
@@ -43,9 +72,21 @@ export const createPurchaseOrder = async (req, res) => {
   try {
     const { vendor: vendorId, items, companyId } = req.body;
 
+    await validateCompanyAccess(req.user, companyId);
+
+    if (!vendorId || !mongoose.Types.ObjectId.isValid(vendorId)) {
+      return res.status(400).json({ message: 'A valid vendor ID is required.' });
+    }
+
     const vendor = await Vendor.findById(vendorId);
     if (!vendor) {
       return res.status(404).json({ message: 'Vendor not found' });
+    }
+    if (!canAccessCompany(req.user, vendor.companyId)) {
+      return res.status(403).json({ message: 'Access denied for this vendor\'s company.' });
+    }
+    if (String(vendor.companyId) !== String(companyId)) {
+      return res.status(400).json({ message: 'Selected vendor does not belong to the selected company.' });
     }
 
     if (!items || items.length === 0) {
@@ -64,7 +105,7 @@ export const createPurchaseOrder = async (req, res) => {
       totalAmount,
       createdBy: req.user._id,
       status: req.body.status || 'Draft',
-      ...(companyId ? { companyId } : {}),
+      companyId,
     });
 
     const createdPO = await po.save();
@@ -79,7 +120,21 @@ export const createPurchaseOrder = async (req, res) => {
 // @access  Private
 export const getPurchaseOrders = async (req, res) => {
   try {
-    const pos = await PurchaseOrder.find({})
+    const { companyId } = req.query;
+    let filter = {};
+
+    if (companyId) {
+      await validateCompanyAccess(req.user, companyId);
+      filter = { companyId };
+    } else if (req.user.role !== ROLES.SUPER_ADMIN) {
+      const allowedCompanyIds = (req.user.allowedCompanies || []).map((id) => id._id || id);
+      if (allowedCompanyIds.length === 0) {
+        return res.json([]);
+      }
+      filter = { companyId: { $in: allowedCompanyIds } };
+    }
+
+    const pos = await PurchaseOrder.find(filter)
       .populate('vendor', 'name email gstNumber')
       .populate('createdBy', 'name email')
       .populate('companyId')
@@ -92,7 +147,7 @@ export const getPurchaseOrders = async (req, res) => {
       })
     );
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(error.statusCode || 500).json({ message: error.message });
   }
 };
 
@@ -101,6 +156,9 @@ export const getPurchaseOrders = async (req, res) => {
 // @access  Private
 export const getPurchaseOrderById = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid Purchase Order ID' });
+    }
     const po = await PurchaseOrder.findById(req.params.id)
       .populate('vendor', 'name email address phone gstNumber paymentTerms')
       .populate('createdBy', 'name email')
@@ -108,6 +166,9 @@ export const getPurchaseOrderById = async (req, res) => {
       
     if (!po) {
       return res.status(404).json({ message: 'Purchase Order not found' });
+    }
+    if (!canAccessCompany(req.user, po.companyId?._id || po.companyId)) {
+      return res.status(403).json({ message: 'Access denied for this company.' });
     }
     res.json(po);
   } catch (error) {
@@ -126,6 +187,9 @@ export const updatePurchaseOrderStatus = async (req, res) => {
     if (!po) {
       return res.status(404).json({ message: 'Purchase Order not found' });
     }
+    if (!canAccessCompany(req.user, po.companyId)) {
+      return res.status(403).json({ message: 'Access denied for this company.' });
+    }
 
     po.status = status;
     const updatedPO = await po.save();
@@ -135,7 +199,7 @@ export const updatePurchaseOrderStatus = async (req, res) => {
   }
 };
 
-async function loadNormalizedPurchaseOrder(id) {
+async function loadNormalizedPurchaseOrder(id, user) {
   const po = await PurchaseOrder.findById(id).populate(
     'vendor',
     'name email address phone gstNumber paymentTerms contactPerson bankName accountHolderName accountNumber ifscCode'
@@ -143,6 +207,11 @@ async function loadNormalizedPurchaseOrder(id) {
   if (!po) {
     const err = new Error('Purchase Order not found');
     err.statusCode = 404;
+    throw err;
+  }
+  if (!canAccessCompany(user, po.companyId)) {
+    const err = new Error('Access denied for this company.');
+    err.statusCode = 403;
     throw err;
   }
 
@@ -187,7 +256,7 @@ async function loadNormalizedPurchaseOrder(id) {
 // @route   GET /api/purchase-orders/:id/preview
 // @access  Private
 export const previewPurchaseOrder = asyncHandler(async (req, res) => {
-  const poData = await loadNormalizedPurchaseOrder(req.params.id);
+  const poData = await loadNormalizedPurchaseOrder(req.params.id, req.user);
   const html = await generatePurchaseOrderHtml(poData);
   res.json({
     html,
@@ -200,7 +269,7 @@ export const previewPurchaseOrder = asyncHandler(async (req, res) => {
 // @access  Private
 export const downloadPurchaseOrder = asyncHandler(async (req, res) => {
   const { format = 'pdf', inline } = req.query;
-  const poData = await loadNormalizedPurchaseOrder(req.params.id);
+  const poData = await loadNormalizedPurchaseOrder(req.params.id, req.user);
 
   const buffer = await generatePurchaseOrderBuffer(poData, format);
   const filename = `${poData.poNumber || 'purchase-order'}.${format === 'docx' ? 'docx' : 'pdf'}`;
@@ -227,18 +296,38 @@ export const updatePurchaseOrder = asyncHandler(async (req, res) => {
     throw new Error('Purchase Order not found');
   }
 
-  if (vendorId !== undefined) {
-    const vendor = await Vendor.findById(vendorId);
-    if (!vendor) {
-      res.status(404);
-      throw new Error('Vendor not found');
-    }
-    po.vendor = vendorId;
+  if (!canAccessCompany(req.user, po.companyId)) {
+    res.status(403);
+    throw new Error('Access denied for this company.');
   }
 
-  if (companyId !== undefined) {
-    po.companyId = companyId;
+  const targetCompanyId = companyId !== undefined ? companyId : po.companyId;
+  if (companyId !== undefined && String(companyId) !== String(po.companyId)) {
+    await validateCompanyAccess(req.user, targetCompanyId);
   }
+
+  const targetVendorId = vendorId !== undefined ? vendorId : po.vendor;
+  if (!targetVendorId || !mongoose.Types.ObjectId.isValid(targetVendorId)) {
+    res.status(400);
+    throw new Error('A valid vendor ID is required.');
+  }
+
+  const vendor = await Vendor.findById(targetVendorId);
+  if (!vendor) {
+    res.status(404);
+    throw new Error('Vendor not found');
+  }
+  if (!canAccessCompany(req.user, vendor.companyId)) {
+    res.status(403);
+    throw new Error('Access denied for this vendor\'s company.');
+  }
+  if (String(vendor.companyId) !== String(targetCompanyId)) {
+    res.status(400);
+    throw new Error('Selected vendor does not belong to the purchase order company.');
+  }
+
+  po.vendor = targetVendorId;
+  po.companyId = targetCompanyId;
 
   if (status !== undefined) {
     po.status = status;
@@ -266,6 +355,10 @@ export const deletePurchaseOrder = asyncHandler(async (req, res) => {
   if (!po) {
     res.status(404);
     throw new Error('Purchase Order not found');
+  }
+  if (!canAccessCompany(req.user, po.companyId)) {
+    res.status(403);
+    throw new Error('Access denied for this company.');
   }
   await po.deleteOne();
   res.json({ message: 'Purchase Order removed successfully' });

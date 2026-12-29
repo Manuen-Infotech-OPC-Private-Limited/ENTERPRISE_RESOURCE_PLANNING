@@ -29,7 +29,8 @@ import {
   X,
   FileSpreadsheet,
   BookOpen,
-  Download
+  Download,
+  Repeat
 } from 'lucide-react';
 
 const VENDOR_CERTIFICATIONS = [
@@ -51,6 +52,7 @@ const EMPTY_VENDOR_ADDRESS = {
 };
 
 const EMPTY_VENDOR_FORM = {
+  companyId: '',
   name: '',
   category: '',
   contactPerson: '',
@@ -114,13 +116,23 @@ const Purchases = () => {
   const [filterMonth, setFilterMonth] = useState('All');
   const [filterYear, setFilterYear] = useState('All');
 
-  const activeCompanyId = localStorage.getItem('selectedCompanyId');
-  const activeCompany = companyProfiles.find(p => p._id === activeCompanyId) || companyProfiles[0];
+  const [activeCompanyId, setActiveCompanyId] = useState(
+    () => localStorage.getItem('selectedCompanyId') || ''
+  );
+  const effectiveCompanyId = activeCompanyId || companyProfiles[0]?._id || '';
+  const activeCompany = companyProfiles.find(p => p._id === effectiveCompanyId) || companyProfiles[0];
   const activeCurrency = activeCompany?.currency || 'INR';
   const currencySymbol = '';
 
+  const getDocCompanyId = (doc) => String(doc?.companyId?._id || doc?.companyId || '');
+
+  const companyVendors = vendors.filter(ven => {
+    if (!effectiveCompanyId) return true;
+    return getDocCompanyId(ven) === String(effectiveCompanyId);
+  });
+
   const filteredEntries = entries.filter(entry => {
-    const matchCompany = !activeCompanyId || (entry.companyId?._id || entry.companyId) === activeCompanyId;
+    const matchCompany = !effectiveCompanyId || getDocCompanyId(entry) === String(effectiveCompanyId);
     if (!matchCompany) return false;
 
     const entryDate = new Date(entry.purchaseDate || entry.createdAt);
@@ -130,7 +142,7 @@ const Purchases = () => {
   });
 
   const filteredOrders = orders.filter(po => {
-    const matchCompany = !activeCompanyId || (po.companyId?._id || po.companyId) === activeCompanyId;
+    const matchCompany = !effectiveCompanyId || getDocCompanyId(po) === String(effectiveCompanyId);
     if (!matchCompany) return false;
 
     const poDate = new Date(po.createdAt);
@@ -139,7 +151,7 @@ const Purchases = () => {
     return matchMonth && matchYear;
   });
 
-  const filteredVendors = vendors.filter(ven => {
+  const filteredVendors = companyVendors.filter(ven => {
     const venDate = new Date(ven.createdAt);
     const matchMonth = filterMonth === 'All' || (venDate.getMonth() + 1) === parseInt(filterMonth);
     const matchYear = filterYear === 'All' || venDate.getFullYear() === parseInt(filterYear);
@@ -242,6 +254,8 @@ const Purchases = () => {
   // Edit states for Purchase Entries
   const [isEditingEntry, setIsEditingEntry] = useState(false);
   const [editingEntryId, setEditingEntryId] = useState(null);
+  const [isRepeatingEntry, setIsRepeatingEntry] = useState(false);
+  const [repeatSourceVoucher, setRepeatSourceVoucher] = useState('');
 
   // Edit states for Purchase Orders
   const [isEditingOrder, setIsEditingOrder] = useState(false);
@@ -299,43 +313,79 @@ const Purchases = () => {
   const [downloadingPoId, setDownloadingPoId] = useState(null);
   const [downloadingPvId, setDownloadingPvId] = useState(null);
 
-  useEffect(() => {
-    fetchData();
-  }, []);
-
-  const fetchData = async () => {
+  const fetchData = async (companyIdOverride = activeCompanyId) => {
     try {
       setLoading(true);
-      const [poRes, entryRes, venRes, settingsRes] = await Promise.all([
-        API.get('/purchase-orders'),
-        API.get('/purchase-entries'),
-        API.get('/vendors'),
-        API.get('/settings'),
+      const settingsRes = await API.get('/settings');
+      setCompanyProfiles(settingsRes.data);
+
+      const resolvedCompanyId =
+        companyIdOverride ||
+        localStorage.getItem('selectedCompanyId') ||
+        settingsRes.data[0]?._id ||
+        '';
+
+      const reqParams = resolvedCompanyId ? { params: { companyId: resolvedCompanyId } } : undefined;
+      const [poRes, entryRes, venRes] = await Promise.all([
+        API.get('/purchase-orders', reqParams),
+        API.get('/purchase-entries', reqParams),
+        API.get('/vendors', reqParams),
       ]);
       setOrders(poRes.data);
       setEntries(entryRes.data);
       setVendors(venRes.data);
-      setCompanyProfiles(settingsRes.data);
 
-      // Auto-prefills first vendor if none is selected yet
-      if (venRes.data.length > 0) {
-        setPoForm(prev => ({ ...prev, vendor: prev.vendor || venRes.data[0]._id }));
-        setEntryForm(prev => (
-          prev.vendor
-            ? prev
-            : {
-              ...prev,
-              vendor: venRes.data[0]._id,
-              supplierName: venRes.data[0].name || '',
-              supplierGSTIN: venRes.data[0].gstNumber || '',
-            }
-        ));
+      const scopedVendors = resolvedCompanyId
+        ? venRes.data.filter((v) => getDocCompanyId(v) === String(resolvedCompanyId))
+        : venRes.data;
+      const scopedOrders = resolvedCompanyId
+        ? poRes.data.filter((o) => getDocCompanyId(o) === String(resolvedCompanyId))
+        : poRes.data;
+      const validVendorIds = new Set(scopedVendors.map((v) => String(v._id)));
+      const validOrderIds = new Set(scopedOrders.map((o) => String(o._id)));
+
+      if (resolvedCompanyId && resolvedCompanyId !== activeCompanyId) {
+        setActiveCompanyId(resolvedCompanyId);
       }
-      // Auto-prefills first company setting
-      if (settingsRes.data.length > 0) {
-        const activeId = localStorage.getItem('selectedCompanyId') || settingsRes.data[0]._id;
-        setPoForm(prev => ({ ...prev, companyId: activeId }));
-        setEntryForm(prev => ({ ...prev, companyId: activeId }));
+
+      // Auto-prefill first vendor for the active company and clear stale cross-company selections
+      setPoForm((prev) => {
+        const stillValid = prev.vendor && validVendorIds.has(String(prev.vendor));
+        return {
+          ...prev,
+          companyId: resolvedCompanyId || prev.companyId,
+          vendor: stillValid ? prev.vendor : (scopedVendors[0]?._id || ''),
+        };
+      });
+      setEntryForm((prev) => {
+        const stillValidVendor = prev.vendor && validVendorIds.has(String(prev.vendor));
+        const stillValidPo = !prev.poRef || validOrderIds.has(String(prev.poRef));
+        return {
+          ...prev,
+          companyId: resolvedCompanyId || prev.companyId,
+          poRef: stillValidPo ? prev.poRef : '',
+          vendor: stillValidVendor ? prev.vendor : (scopedVendors[0]?._id || ''),
+          supplierName: stillValidVendor ? prev.supplierName : (scopedVendors[0]?.name || ''),
+          supplierGSTIN: stillValidVendor ? prev.supplierGSTIN : (scopedVendors[0]?.gstNumber || ''),
+        };
+      });
+
+      if (resolvedCompanyId) {
+        setVendorDetailsData((prev) => {
+          if (prev?.vendor && getDocCompanyId(prev.vendor) !== String(resolvedCompanyId)) {
+            setShowVendorDetailsModal(false);
+            return null;
+          }
+          return prev;
+        });
+        setSelectedVendorForLedger((prev) => {
+          if (prev && getDocCompanyId(prev) !== String(resolvedCompanyId)) {
+            setShowLedgerModal(false);
+            setLedgerData([]);
+            return null;
+          }
+          return prev;
+        });
       }
     } catch (err) {
       console.error('Error fetching procurement details:', err);
@@ -343,6 +393,42 @@ const Purchases = () => {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    const handleCompanyChange = () => {
+      const nextCompanyId = localStorage.getItem('selectedCompanyId') || '';
+      setActiveCompanyId(nextCompanyId);
+      setIsEditingOrder(false);
+      setEditingOrderId(null);
+      setIsEditingEntry(false);
+      setEditingEntryId(null);
+      setIsRepeatingEntry(false);
+      setRepeatSourceVoucher('');
+      setShowAddEntry(false);
+      setInvoiceFile(null);
+      if (invoiceFileInput.current) invoiceFileInput.current.value = '';
+      setShowVendorDetailsModal(false);
+      setVendorDetailsData(null);
+      setShowLedgerModal(false);
+      setSelectedVendorForLedger(null);
+      setLedgerData([]);
+    };
+    window.addEventListener('company-changed', handleCompanyChange);
+    return () => window.removeEventListener('company-changed', handleCompanyChange);
+  }, []);
+
+  useEffect(() => {
+    fetchData(activeCompanyId);
+  }, [activeCompanyId]);
+
+  const poFormCompanyId = poForm.companyId || effectiveCompanyId;
+  const poVendors = vendors.filter(
+    (ven) => !poFormCompanyId || getDocCompanyId(ven) === String(poFormCompanyId)
+  );
+  const entryFormCompanyId = entryForm.companyId || effectiveCompanyId;
+  const entryVendors = vendors.filter(
+    (ven) => !entryFormCompanyId || getDocCompanyId(ven) === String(entryFormCompanyId)
+  );
 
   const handleViewDocument = (url, name) => {
     setDocUrl(url);
@@ -440,6 +526,7 @@ const Purchases = () => {
     setEditingVendorId(null);
     setVendorForm({
       ...EMPTY_VENDOR_FORM,
+      companyId: effectiveCompanyId,
       billingAddress: { ...EMPTY_VENDOR_ADDRESS },
       shippingAddress: { ...EMPTY_VENDOR_ADDRESS },
     });
@@ -479,6 +566,7 @@ const Purchases = () => {
     setIsEditingVendor(true);
     setEditingVendorId(ven._id);
     setVendorForm({
+      companyId: getDocCompanyId(ven),
       name: ven.name || '',
       category: ven.category || '',
       contactPerson: ven.contactPerson || '',
@@ -551,11 +639,22 @@ const Purchases = () => {
   const handleVendorSubmit = async (e) => {
     e.preventDefault();
     try {
+      const targetCompanyId = isEditingVendor
+        ? vendorForm.companyId
+        : (vendorForm.companyId || effectiveCompanyId);
+
+      if (!targetCompanyId) {
+        showAlert('Please select a company before saving the vendor.');
+        return;
+      }
+
       const data = new FormData();
       const billing = vendorForm.billingAddress || {};
       const shipping = vendorForm.shippingSameAsBilling ? billing : (vendorForm.shippingAddress || {});
       Object.entries(vendorForm).forEach(([key, val]) => {
-        if (key === 'billingAddress') {
+        if (key === 'companyId') {
+          return;
+        } else if (key === 'billingAddress') {
           data.append('billingAddress', JSON.stringify(billing));
         } else if (key === 'shippingAddress') {
           data.append('shippingAddress', JSON.stringify(shipping));
@@ -565,6 +664,9 @@ const Purchases = () => {
           data.append(key, val ?? '');
         }
       });
+      if (!isEditingVendor) {
+        data.append('companyId', targetCompanyId);
+      }
       if (removedVendorCerts.length > 0) {
         data.append('removeCertifications', JSON.stringify(removedVendorCerts));
       }
@@ -651,9 +753,9 @@ const Purchases = () => {
         await API.post('/purchase-orders', poForm);
       }
       setPoForm({
-        vendor: vendors[0]?._id || '',
+        vendor: companyVendors[0]?._id || '',
         items: [{ name: '', quantity: 1, price: '', taxRate: 18 }],
-        companyId: localStorage.getItem('selectedCompanyId') || companyProfiles[0]?._id || '',
+        companyId: effectiveCompanyId,
         status: 'Draft',
       });
       setIsEditingOrder(false);
@@ -710,9 +812,9 @@ const Purchases = () => {
     setIsEditingOrder(false);
     setEditingOrderId(null);
     setPoForm({
-      vendor: vendors[0]?._id || '',
+      vendor: companyVendors[0]?._id || '',
       items: [{ name: '', quantity: 1, price: '', taxRate: 18 }],
-      companyId: localStorage.getItem('selectedCompanyId') || companyProfiles[0]?._id || '',
+      companyId: effectiveCompanyId,
     });
   };
 
@@ -798,7 +900,7 @@ const Purchases = () => {
   const handleEntryFieldChange = (field, value) => {
     let extra = {};
     if (field === 'vendor') {
-      const selectedVen = vendors.find(v => v._id === value);
+      const selectedVen = entryVendors.find(v => v._id === value);
       if (selectedVen) {
         extra.supplierName = selectedVen.name || '';
         extra.supplierGSTIN = selectedVen.gstNumber || '';
@@ -824,10 +926,10 @@ const Purchases = () => {
       return;
     }
 
-    const selectedPo = orders.find(o => o._id === poId);
+    const selectedPo = filteredOrders.find(o => o._id === poId);
     if (selectedPo) {
       const poVendorId = selectedPo.vendor?._id || selectedPo.vendor || '';
-      const selectedVen = vendors.find(v => v._id === poVendorId);
+      const selectedVen = companyVendors.find(v => v._id === poVendorId);
       setEntryForm({
         ...entryForm,
         poRef: poId,
@@ -845,10 +947,66 @@ const Purchases = () => {
     }
   };
 
+  const createBlankEntryForm = (targetCompanyId = effectiveCompanyId) => {
+    const today = new Date().toISOString().split('T')[0];
+    const scopedVendors = targetCompanyId
+      ? vendors.filter((v) => getDocCompanyId(v) === String(targetCompanyId))
+      : companyVendors;
+    return {
+      poRef: '',
+      vendor: scopedVendors[0]?._id || '',
+      supplierName: scopedVendors[0]?.name || '',
+      supplierGSTIN: scopedVendors[0]?.gstNumber || '',
+      invoiceNumber: '',
+      invoiceDate: today,
+      purchaseDate: today,
+      dueDate: today,
+      subTotal: 0,
+      totalDiscount: 0,
+      taxTotal: 0,
+      transportationCharges: 0,
+      packingCharges: 0,
+      loadingUnloadingCharges: 0,
+      otherCharges: 0,
+      additionalChargesTotal: 0,
+      grandTotal: 0,
+      paymentStatus: 'Unpaid',
+      paymentMode: 'Cash',
+      amountPaid: '0',
+      amountDue: 0,
+      paymentReferenceNumber: '',
+      notes: '',
+      items: [{ ...EMPTY_ENTRY_ITEM }],
+      companyId: targetCompanyId || '',
+    };
+  };
+
+  const closeEntryModal = () => {
+    setShowAddEntry(false);
+    setIsEditingEntry(false);
+    setEditingEntryId(null);
+    setIsRepeatingEntry(false);
+    setRepeatSourceVoucher('');
+    setInvoiceFile(null);
+    if (invoiceFileInput.current) invoiceFileInput.current.value = '';
+    setEntryForm(createBlankEntryForm(effectiveCompanyId));
+  };
+
   // Submit Purchase Entry
   const handleEntrySubmit = async (e) => {
     e.preventDefault();
     try {
+      const targetCompanyId = entryForm.companyId || effectiveCompanyId;
+      const selectedVendor = vendors.find((v) => String(v._id) === String(entryForm.vendor));
+      if (!selectedVendor) {
+        showAlert('Please select a valid vendor before saving.');
+        return;
+      }
+      if (targetCompanyId && getDocCompanyId(selectedVendor) !== String(targetCompanyId)) {
+        showAlert('Selected vendor does not belong to the active company.');
+        return;
+      }
+
       setLoading(true);
       const data = new FormData();
       data.append('poRef', entryForm.poRef);
@@ -878,8 +1036,8 @@ const Purchases = () => {
       data.append('notes', entryForm.notes);
 
       data.append('items', JSON.stringify(entryForm.items));
-      if (entryForm.companyId) {
-        data.append('companyId', entryForm.companyId);
+      if (targetCompanyId) {
+        data.append('companyId', targetCompanyId);
       }
       if (invoiceFile) {
         data.append('invoice', invoiceFile);
@@ -895,37 +1053,7 @@ const Purchases = () => {
         });
       }
 
-      setEntryForm({
-        poRef: '',
-        vendor: vendors[0]?._id || '',
-        supplierName: vendors[0]?.name || '',
-        supplierGSTIN: vendors[0]?.gstNumber || '',
-        invoiceNumber: '',
-        invoiceDate: new Date().toISOString().split('T')[0],
-        purchaseDate: new Date().toISOString().split('T')[0],
-        dueDate: new Date().toISOString().split('T')[0],
-        subTotal: 0,
-        totalDiscount: 0,
-        taxTotal: 0,
-        transportationCharges: 0,
-        packingCharges: 0,
-        loadingUnloadingCharges: 0,
-        otherCharges: 0,
-        additionalChargesTotal: 0,
-        grandTotal: 0,
-        paymentStatus: 'Unpaid',
-        paymentMode: 'Cash',
-        amountPaid: '0',
-        amountDue: 0,
-        paymentReferenceNumber: '',
-        notes: '',
-        items: [{ ...EMPTY_ENTRY_ITEM }],
-        companyId: localStorage.getItem('selectedCompanyId') || companyProfiles[0]?._id || '',
-      });
-      setInvoiceFile(null);
-      setIsEditingEntry(false);
-      setEditingEntryId(null);
-      setShowAddEntry(false);
+      closeEntryModal();
       fetchData();
     } catch (err) {
       showAlert(err.response?.data?.message || 'Error processing purchase entry.');
@@ -934,10 +1062,83 @@ const Purchases = () => {
     }
   };
 
+  // Repeat entry trigger (always opens in creation mode with transaction-specific fields reset)
+  const handleRepeatEntry = (entry) => {
+    const entryCompanyId = getDocCompanyId(entry);
+    if (effectiveCompanyId && entryCompanyId && entryCompanyId !== String(effectiveCompanyId)) {
+      showAlert('Cannot repeat a purchase entry from another company.');
+      return;
+    }
+
+    const targetCompanyId = entryCompanyId || effectiveCompanyId;
+    const rawVendorId = String(entry.vendor?._id || entry.vendor || '');
+    const matchingVendor = vendors.find(
+      (v) =>
+        String(v._id) === rawVendorId &&
+        (!targetCompanyId || getDocCompanyId(v) === String(targetCompanyId))
+    );
+    const today = new Date().toISOString().split('T')[0];
+
+    setIsEditingEntry(false);
+    setEditingEntryId(null);
+    setIsRepeatingEntry(true);
+    setRepeatSourceVoucher(entry.purchaseVoucherNumber || '');
+    setInvoiceFile(null);
+    if (invoiceFileInput.current) invoiceFileInput.current.value = '';
+
+    setEntryForm({
+      poRef: '',
+      vendor: matchingVendor ? matchingVendor._id : '',
+      supplierName: entry.supplierName || matchingVendor?.name || '',
+      supplierGSTIN: entry.supplierGSTIN !== undefined
+        ? entry.supplierGSTIN
+        : (matchingVendor?.gstNumber || ''),
+      invoiceNumber: '',
+      invoiceDate: today,
+      purchaseDate: today,
+      dueDate: today,
+      subTotal: 0,
+      totalDiscount: 0,
+      taxTotal: 0,
+      transportationCharges: entry.transportationCharges || 0,
+      packingCharges: entry.packingCharges || 0,
+      loadingUnloadingCharges: entry.loadingUnloadingCharges || 0,
+      otherCharges: entry.otherCharges || 0,
+      additionalChargesTotal: 0,
+      grandTotal: 0,
+      paymentStatus: 'Unpaid',
+      paymentMode: 'Cash',
+      amountPaid: '0',
+      amountDue: 0,
+      paymentReferenceNumber: '',
+      notes: entry.notes || '',
+      items: entry.items && entry.items.length > 0
+        ? entry.items.map((item) => ({
+            name: item.name || '',
+            description: item.description || '',
+            code: item.code || '',
+            quantity: item.quantity ?? 1,
+            unit: item.unit || 'Pcs',
+            price: item.price ?? '',
+            discountType: item.discountType || 'percentage',
+            discountValue: item.discountValue || 0,
+            discountAmount: 0,
+            taxRate: item.taxRate !== undefined ? item.taxRate : 0,
+            taxAmount: 0,
+            totalItemAmount: 0,
+          }))
+        : [{ ...EMPTY_ENTRY_ITEM }],
+      companyId: targetCompanyId,
+    });
+    setShowAddEntry(true);
+  };
+
   // Edit entry trigger
   const handleEditEntry = (entry) => {
     setIsEditingEntry(true);
     setEditingEntryId(entry._id);
+    setIsRepeatingEntry(false);
+    setRepeatSourceVoucher('');
     setEntryForm({
       poRef: entry.poRef?._id || entry.poRef || '',
       vendor: entry.vendor?._id || entry.vendor || '',
@@ -1028,7 +1229,7 @@ const Purchases = () => {
     setShowVendorDetailsModal(true);
     try {
       const res = await API.get(`/vendors/${vendor._id}/details`, {
-        params: { companyId: activeCompanyId || undefined },
+        params: { companyId: effectiveCompanyId || undefined },
       });
       setVendorDetailsData(res.data);
     } catch (err) {
@@ -1045,11 +1246,13 @@ const Purchases = () => {
     setLedgerLoading(true);
     setShowLedgerModal(true);
     try {
-      const res = await API.get(`/accounting/vendors/${vendor._id}/ledger`);
+      const res = await API.get(`/accounting/vendors/${vendor._id}/ledger`, {
+        params: { companyId: effectiveCompanyId || undefined },
+      });
       setLedgerData(res.data);
     } catch (err) {
       console.error(err);
-      showAlert('Failed to load supplier audit ledger transactions statement.');
+      showAlert(err.response?.data?.message || 'Failed to load supplier audit ledger transactions statement.');
     } finally {
       setLedgerLoading(false);
     }
@@ -1057,7 +1260,7 @@ const Purchases = () => {
 
   // Helper: List invoices of a vendor
   const getVendorInvoices = (vendorId) => {
-    const matched = entries.filter(e => (e.vendor?._id || e.vendor) === vendorId);
+    const matched = filteredEntries.filter(e => (e.vendor?._id || e.vendor) === vendorId);
     if (matched.length === 0) return 'No Invoices';
     return matched.map(e => `${e.invoiceNumber}`).join(', ');
   };
@@ -1067,7 +1270,7 @@ const Purchases = () => {
       try {
         const res = await API.get('/accounting/purchases-summary', {
           params: {
-            companyId: activeCompanyId || undefined,
+            companyId: effectiveCompanyId || undefined,
             month: filterMonth,
             year: filterYear,
           },
@@ -1078,7 +1281,7 @@ const Purchases = () => {
       }
     };
     fetchPurchaseSummary();
-  }, [entries, activeCompanyId, filterMonth, filterYear]);
+  }, [entries, effectiveCompanyId, filterMonth, filterYear]);
 
   return (
     <div className="flex-1 bg-slate-50 text-slate-800 w-full max-w-full">
@@ -1104,7 +1307,7 @@ const Purchases = () => {
               <Building size={16} />
             </div>
           </div>
-          <h3 className="text-xl font-black text-slate-900">{vendors.length} Vendors</h3>
+          <h3 className="text-xl font-black text-slate-900">{companyVendors.length} Vendors</h3>
           <p className="text-[11px] text-slate-500 mt-1">Registered partner profiles</p>
         </div>
       </div>
@@ -1142,33 +1345,12 @@ const Purchases = () => {
             <button
               onClick={() => {
                 setIsEditingEntry(false);
-                setEntryForm({
-                  poRef: '',
-                  vendor: vendors[0]?._id || '',
-                  supplierName: vendors[0]?.name || '',
-                  supplierGSTIN: vendors[0]?.gstNumber || '',
-                  invoiceNumber: '',
-                  invoiceDate: new Date().toISOString().split('T')[0],
-                  purchaseDate: new Date().toISOString().split('T')[0],
-                  dueDate: new Date().toISOString().split('T')[0],
-                  subTotal: 0,
-                  totalDiscount: 0,
-                  transportationCharges: 0,
-                  packingCharges: 0,
-                  loadingUnloadingCharges: 0,
-                  otherCharges: 0,
-                  additionalChargesTotal: 0,
-                  grandTotal: 0,
-                  paymentStatus: 'Unpaid',
-                  paymentMode: 'Cash',
-                  amountPaid: '0',
-                  amountDue: 0,
-                  paymentReferenceNumber: '',
-                  notes: '',
-                  items: [{ name: '', code: '', quantity: 1, unit: 'Pcs', price: '', discountType: 'percentage', discountValue: 0, discountAmount: 0, totalItemAmount: 0 }],
-                  companyId: localStorage.getItem('selectedCompanyId') || companyProfiles[0]?._id || '',
-                });
+                setEditingEntryId(null);
+                setIsRepeatingEntry(false);
+                setRepeatSourceVoucher('');
+                setEntryForm(createBlankEntryForm(effectiveCompanyId));
                 setInvoiceFile(null);
+                if (invoiceFileInput.current) invoiceFileInput.current.value = '';
                 setShowAddEntry(true);
               }}
               className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-500 text-white px-4 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 cursor-pointer shadow-lg shadow-blue-500/10 hover:-translate-y-0.5"
@@ -2007,8 +2189,8 @@ const Purchases = () => {
                     onChange={(e) => setPoForm({ ...poForm, vendor: e.target.value })}
                     className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
                   >
-                    {vendors.length === 0 && <option value="">No vendors yet — click + Add Vendor</option>}
-                    {vendors.map(ven => (
+                    {poVendors.length === 0 && <option value="">No vendors yet — click + Add Vendor</option>}
+                    {poVendors.map(ven => (
                       <option key={ven._id} value={ven._id}>{ven.name}</option>
                     ))}
                   </select>
@@ -2131,11 +2313,15 @@ const Purchases = () => {
             >
               <div className="flex items-center justify-between px-6 py-4 bg-white">
                 <h3 className="text-base font-bold text-slate-900">
-                  {isEditingEntry ? 'Edit Purchase Voucher Details' : 'Log Physical Purchase Entry Voucher'}
+                  {isEditingEntry
+                    ? 'Edit Purchase Voucher Details'
+                    : isRepeatingEntry
+                      ? 'Repeat Purchase'
+                      : 'Log Physical Purchase Entry Voucher'}
                 </h3>
                 <button
                   type="button"
-                  onClick={() => setShowAddEntry(false)}
+                  onClick={closeEntryModal}
                   className="text-slate-400 hover:text-slate-700 cursor-pointer p-1 rounded-lg hover:bg-slate-100 transition-colors"
                 >
                   ✕
@@ -2143,6 +2329,14 @@ const Purchases = () => {
               </div>
 
               <div className="flex-1 overflow-y-auto p-6 space-y-5 custom-scrollbar bg-white">
+                {isRepeatingEntry && (
+                  <div className="bg-blue-50 border border-blue-200 text-blue-800 rounded-xl px-4 py-2.5 text-xs font-semibold flex items-center gap-2">
+                    <Repeat size={14} className="text-blue-600 shrink-0" />
+                    <span>
+                      Details copied from previous purchase{repeatSourceVoucher ? ` (${repeatSourceVoucher})` : ''}. Review and edit before saving.
+                    </span>
+                  </div>
+                )}
 
                 {/* SECTION A: Supplier & Company Profile */}
                 <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-4">
@@ -2168,8 +2362,8 @@ const Purchases = () => {
                         onChange={(e) => handleEntryFieldChange('vendor', e.target.value)}
                         className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3 text-slate-800 text-xs focus:outline-none focus:border-blue-500 cursor-pointer"
                       >
-                        {vendors.length === 0 && <option value="">No vendors yet — click + Add Vendor</option>}
-                        {vendors.map(ven => (
+                        {entryVendors.length === 0 && <option value="">No vendors yet — click + Add Vendor</option>}
+                        {entryVendors.map(ven => (
                           <option key={ven._id} value={ven._id}>{ven.name}</option>
                         ))}
                       </select>
@@ -2551,7 +2745,7 @@ const Purchases = () => {
               <div className="flex justify-end gap-3 px-6 py-4 bg-slate-50">
                 <button
                   type="button"
-                  onClick={() => setShowAddEntry(false)}
+                  onClick={closeEntryModal}
                   className="px-4 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-500 text-xs font-semibold cursor-pointer transition-all bg-white"
                 >
                   Cancel
@@ -2561,7 +2755,9 @@ const Purchases = () => {
                   disabled={loading}
                   className="bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-5 py-2.5 text-xs font-semibold cursor-pointer shadow-lg shadow-blue-500/10 transition-all"
                 >
-                  {loading ? 'Processing ledger transactions...' : (isEditingEntry ? 'Save Changes' : 'Log Purchase Entry Voucher')}
+                  {loading
+                    ? 'Processing ledger transactions...'
+                    : (isEditingEntry ? 'Save Changes' : isRepeatingEntry ? 'Create Repeated Purchase' : 'Log Purchase Entry Voucher')}
                 </button>
               </div>
             </form>
@@ -2859,7 +3055,22 @@ const Purchases = () => {
 
                 </div>
 
-                <div className="flex justify-end gap-3 mt-6 pt-2">
+                <div className="flex flex-wrap justify-end gap-3 mt-6 pt-2">
+                  {hasPermission(currentUser, 'purchases', 'create') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const entryToRepeat = selectedEntry;
+                        setShowEntryPreviewModal(false);
+                        setSelectedEntry(null);
+                        handleRepeatEntry(entryToRepeat);
+                      }}
+                      className="px-5 py-2.5 rounded-xl bg-white hover:bg-indigo-50 border border-indigo-200 text-indigo-600 text-xs font-semibold cursor-pointer transition-colors shadow-sm flex items-center gap-2"
+                    >
+                      <Repeat size={13} />
+                      Repeat Purchase
+                    </button>
+                  )}
                   <button
                     disabled={downloadingPvId === selectedEntry._id}
                     onClick={() => downloadVoucherPDF(selectedEntry._id, selectedEntry.purchaseVoucherNumber)}

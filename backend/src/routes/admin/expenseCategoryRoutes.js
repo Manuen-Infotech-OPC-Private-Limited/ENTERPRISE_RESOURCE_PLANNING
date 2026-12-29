@@ -3,6 +3,7 @@ import {
   createCategory,
   getCategories,
   updateCategory,
+  toggleCategoryStatus,
   deleteCategory,
 } from '../../controllers/admin/expenseCategoryController.js';
 import { protect, authorizePermission } from '../../middlewares/authMiddleware.js';
@@ -12,6 +13,13 @@ const router = express.Router();
 router.route('/')
   .post(protect, authorizePermission('expenses', 'create'), createCategory)
   .get(protect, authorizePermission('expenses', 'view'), getCategories);
+
+router.patch(
+  '/:id/status',
+  protect,
+  authorizePermission('expenses', 'edit'),
+  toggleCategoryStatus
+);
 
 router.route('/:id')
   .put(protect, authorizePermission('expenses', 'edit'), updateCategory)

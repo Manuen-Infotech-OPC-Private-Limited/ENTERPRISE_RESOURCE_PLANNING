@@ -1,12 +1,41 @@
+import mongoose from 'mongoose';
 import PurchaseEntry from '../../models/PurchaseEntry.js';
 import PurchaseOrder from '../../models/PurchaseOrder.js';
 import Vendor from '../../models/Vendor.js';
 import CompanySetting from '../../models/CompanySetting.js';
+import { ROLES } from '../../superAdmin/permissions.js';
 import { postPurchaseEntry, reversePurchaseEntry } from '../../utils/accounting.js';
 import { generatePurchaseVoucherBuffer, generatePurchaseVoucherHtml } from '../../utils/generateInvoice.js';
 import { computePurchaseEntryTotals, priceToWords } from '../../utils/calculations.js';
 
 const escapeRegex = (val) => val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const canAccessCompany = (user, companyId) => {
+  if (!user || !companyId) return false;
+  if (user.role === ROLES.SUPER_ADMIN) return true;
+  return (user.allowedCompanies || []).some(
+    (id) => String(id._id || id) === String(companyId)
+  );
+};
+
+const validateCompanyAccess = async (user, companyId) => {
+  if (!companyId || !mongoose.Types.ObjectId.isValid(companyId)) {
+    const err = new Error('A valid company ID is required.');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!canAccessCompany(user, companyId)) {
+    const err = new Error('Access denied for this company.');
+    err.statusCode = 403;
+    throw err;
+  }
+  const companyExists = await CompanySetting.exists({ _id: companyId });
+  if (!companyExists) {
+    const err = new Error('Company not found.');
+    err.statusCode = 404;
+    throw err;
+  }
+};
 
 // Helper to generate chronological, sequential purchase voucher numbers (6-digit YYMMDD + 4-digit serial = 10 digits max)
 const generateVoucherNumber = async (companyId) => {
@@ -87,10 +116,38 @@ export const createPurchaseEntry = async (req, res) => {
       parsedItems = JSON.parse(items);
     }
 
+    await validateCompanyAccess(req.user, companyId);
+
+    if (!vendor || !mongoose.Types.ObjectId.isValid(vendor)) {
+      return res.status(400).json({ message: 'A valid supplier/vendor ID is required.' });
+    }
+
     // Retrieve Supplier Vendor to capture a historical contact snapshot
     const vendorDoc = await Vendor.findById(vendor);
     if (!vendorDoc) {
       return res.status(404).json({ message: 'Supplier/Vendor not found.' });
+    }
+    if (!canAccessCompany(req.user, vendorDoc.companyId)) {
+      return res.status(403).json({ message: 'Access denied for this vendor\'s company.' });
+    }
+    if (String(vendorDoc.companyId) !== String(companyId)) {
+      return res.status(400).json({ message: 'Selected vendor does not belong to the selected company.' });
+    }
+
+    if (poRef) {
+      if (!mongoose.Types.ObjectId.isValid(poRef)) {
+        return res.status(400).json({ message: 'Invalid Purchase Order reference ID.' });
+      }
+      const poDoc = await PurchaseOrder.findById(poRef);
+      if (!poDoc) {
+        return res.status(404).json({ message: 'Referenced Purchase Order not found.' });
+      }
+      if (String(poDoc.companyId) !== String(companyId)) {
+        return res.status(400).json({ message: 'Selected Purchase Order does not belong to the selected company.' });
+      }
+      if (String(poDoc.vendor) !== String(vendorDoc._id)) {
+        return res.status(400).json({ message: 'Selected Purchase Order does not belong to the selected vendor.' });
+      }
     }
 
     const purchaseVoucherNumber = await generateVoucherNumber(companyId);
@@ -165,7 +222,21 @@ export const createPurchaseEntry = async (req, res) => {
 // @access  Private
 export const getPurchaseEntries = async (req, res) => {
   try {
-    const rawEntries = await PurchaseEntry.find({})
+    const { companyId } = req.query;
+    let filter = {};
+
+    if (companyId) {
+      await validateCompanyAccess(req.user, companyId);
+      filter = { companyId };
+    } else if (req.user.role !== ROLES.SUPER_ADMIN) {
+      const allowedCompanyIds = (req.user.allowedCompanies || []).map((id) => id._id || id);
+      if (allowedCompanyIds.length === 0) {
+        return res.json([]);
+      }
+      filter = { companyId: { $in: allowedCompanyIds } };
+    }
+
+    const rawEntries = await PurchaseEntry.find(filter)
       .populate('vendor', 'name email gstNumber phone address')
       .populate('poRef', 'poNumber')
       .populate('addedBy', 'name email')
@@ -222,9 +293,9 @@ export const updatePurchaseEntry = async (req, res) => {
     if (!entry) {
       return res.status(404).json({ message: 'Purchase Entry not found.' });
     }
-
-    // 1. Perform reversal of ledger entries based on old purchase entry state
-    await reversePurchaseEntry(entry);
+    if (!canAccessCompany(req.user, entry.companyId)) {
+      return res.status(403).json({ message: 'Access denied for this company.' });
+    }
 
     const oldPoRef = entry.poRef;
 
@@ -255,6 +326,43 @@ export const updatePurchaseEntry = async (req, res) => {
       supplierGSTIN,
     } = req.body;
 
+    const targetCompanyId = companyId || entry.companyId;
+    if (companyId && String(companyId) !== String(entry.companyId)) {
+      await validateCompanyAccess(req.user, targetCompanyId);
+    }
+
+    if (!vendor || !mongoose.Types.ObjectId.isValid(vendor)) {
+      return res.status(400).json({ message: 'A valid supplier/vendor ID is required.' });
+    }
+
+    // Validate vendor belongs to target company BEFORE reversing ledger entries
+    const vendorDoc = await Vendor.findById(vendor);
+    if (!vendorDoc) {
+      return res.status(404).json({ message: 'Supplier/Vendor not found.' });
+    }
+    if (!canAccessCompany(req.user, vendorDoc.companyId)) {
+      return res.status(403).json({ message: 'Access denied for this vendor\'s company.' });
+    }
+    if (String(vendorDoc.companyId) !== String(targetCompanyId)) {
+      return res.status(400).json({ message: 'Selected vendor does not belong to the purchase entry company.' });
+    }
+
+    if (poRef) {
+      if (!mongoose.Types.ObjectId.isValid(poRef)) {
+        return res.status(400).json({ message: 'Invalid Purchase Order reference ID.' });
+      }
+      const poDoc = await PurchaseOrder.findById(poRef);
+      if (!poDoc) {
+        return res.status(404).json({ message: 'Referenced Purchase Order not found.' });
+      }
+      if (String(poDoc.companyId) !== String(targetCompanyId)) {
+        return res.status(400).json({ message: 'Selected Purchase Order does not belong to the purchase entry company.' });
+      }
+      if (String(poDoc.vendor) !== String(vendorDoc._id)) {
+        return res.status(400).json({ message: 'Selected Purchase Order does not belong to the selected vendor.' });
+      }
+    }
+
     let invoiceUrl = entry.invoiceUrl;
     if (req.file) {
       const base64Data = req.file.buffer.toString('base64');
@@ -266,11 +374,8 @@ export const updatePurchaseEntry = async (req, res) => {
       parsedItems = JSON.parse(items);
     }
 
-    // Re-snapshot vendor details if changed or if legacy
-    const vendorDoc = await Vendor.findById(vendor);
-    if (!vendorDoc) {
-      return res.status(404).json({ message: 'Supplier/Vendor not found.' });
-    }
+    // 1. Perform reversal of ledger entries based on old purchase entry state
+    await reversePurchaseEntry(entry);
 
     // Update document fields
     entry.poRef = poRef || null;
@@ -337,7 +442,7 @@ export const updatePurchaseEntry = async (req, res) => {
 
     res.json(updatedEntry);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(error.statusCode || 500).json({ message: error.message });
   }
 };
 
@@ -349,6 +454,9 @@ export const deletePurchaseEntry = async (req, res) => {
     const entry = await PurchaseEntry.findById(req.params.id);
     if (!entry) {
       return res.status(404).json({ message: 'Purchase Entry not found.' });
+    }
+    if (!canAccessCompany(req.user, entry.companyId)) {
+      return res.status(403).json({ message: 'Access denied for this company.' });
     }
 
     // 1. Perform reversal rollback of all accounting postings
@@ -377,6 +485,9 @@ export const updatePurchaseEntryPayment = async (req, res) => {
     const entry = await PurchaseEntry.findById(req.params.id);
     if (!entry) {
       return res.status(404).json({ message: 'Purchase Entry not found.' });
+    }
+    if (!canAccessCompany(req.user, entry.companyId)) {
+      return res.status(403).json({ message: 'Access denied for this company.' });
     }
 
     // 1. Rollback old double-entry journals & supplier ledger
@@ -432,7 +543,7 @@ export const updatePurchaseEntryPayment = async (req, res) => {
   }
 };
 
-async function loadNormalizedPurchaseEntry(id) {
+async function loadNormalizedPurchaseEntry(id, user) {
   const entry = await PurchaseEntry.findById(id)
     .populate('vendor')
     .populate('companyId')
@@ -441,6 +552,11 @@ async function loadNormalizedPurchaseEntry(id) {
   if (!entry) {
     const err = new Error('Purchase Entry not found.');
     err.statusCode = 404;
+    throw err;
+  }
+  if (!canAccessCompany(user, entry.companyId?._id || entry.companyId)) {
+    const err = new Error('Access denied for this company.');
+    err.statusCode = 403;
     throw err;
   }
 
@@ -469,7 +585,7 @@ async function loadNormalizedPurchaseEntry(id) {
 // @access  Private
 export const previewPurchaseVoucher = async (req, res) => {
   try {
-    const normalised = await loadNormalizedPurchaseEntry(req.params.id);
+    const normalised = await loadNormalizedPurchaseEntry(req.params.id, req.user);
     const html = await generatePurchaseVoucherHtml(normalised);
     res.json({
       html,
@@ -486,7 +602,7 @@ export const previewPurchaseVoucher = async (req, res) => {
 export const downloadPurchaseVoucher = async (req, res) => {
   try {
     const { inline } = req.query;
-    const normalised = await loadNormalizedPurchaseEntry(req.params.id);
+    const normalised = await loadNormalizedPurchaseEntry(req.params.id, req.user);
     const pdfBuffer = await generatePurchaseVoucherBuffer(normalised);
     const disposition = inline === 'true' || inline === '1' ? 'inline' : 'attachment';
 

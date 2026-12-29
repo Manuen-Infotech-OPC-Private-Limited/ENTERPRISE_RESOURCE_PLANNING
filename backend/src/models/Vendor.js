@@ -19,7 +19,12 @@ const vendorSchema = new mongoose.Schema(
     name: {
       type: String,
       required: true,
-      unique: true,
+      trim: true,
+    },
+    companyId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'CompanySetting',
+      required: true,
     },
     category: {
       type: String,
@@ -73,7 +78,6 @@ const vendorSchema = new mongoose.Schema(
     panNumber: {
       type: String,
       trim: true,
-      default: '',
     },
     panNumner: {
       type: String,
@@ -112,6 +116,11 @@ const vendorSchema = new mongoose.Schema(
   {
     timestamps: true,
   }
+);
+
+vendorSchema.index(
+  { companyId: 1, name: 1 },
+  { unique: true }
 );
 
 const Vendor = mongoose.model('Vendor', vendorSchema);

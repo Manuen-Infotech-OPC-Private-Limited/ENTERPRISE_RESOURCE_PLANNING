@@ -1,9 +1,39 @@
+import mongoose from 'mongoose';
 import Vendor from '../../models/Vendor.js';
 import PurchaseEntry from '../../models/PurchaseEntry.js';
 import PurchaseOrder from '../../models/PurchaseOrder.js';
 import SupplierLedger from '../../models/SupplierLedger.js';
 import Expense from '../../models/Expense.js';
+import CompanySetting from '../../models/CompanySetting.js';
+import { ROLES } from '../../superAdmin/permissions.js';
 import { computeVendorDetailsSummary } from '../../utils/calculations.js';
+
+const canAccessCompany = (user, companyId) => {
+  if (!user || !companyId) return false;
+  if (user.role === ROLES.SUPER_ADMIN) return true;
+  return (user.allowedCompanies || []).some(
+    (id) => String(id._id || id) === String(companyId)
+  );
+};
+
+const validateCompanyAccess = async (user, companyId) => {
+  if (!companyId || !mongoose.Types.ObjectId.isValid(companyId)) {
+    const err = new Error('A valid company ID is required.');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!canAccessCompany(user, companyId)) {
+    const err = new Error('Access denied for this company.');
+    err.statusCode = 403;
+    throw err;
+  }
+  const companyExists = await CompanySetting.exists({ _id: companyId });
+  if (!companyExists) {
+    const err = new Error('Company not found.');
+    err.statusCode = 404;
+    throw err;
+  }
+};
 
 const CERT_FILE_FIELD_MAP = {
   gstCertificate: 'gstCertificateUrl',
@@ -95,6 +125,7 @@ export const createVendor = async (req, res) => {
   try {
     const {
       name,
+      companyId,
       category,
       contactPerson,
       email,
@@ -109,16 +140,24 @@ export const createVendor = async (req, res) => {
       accountHolderName,
     } = req.body;
 
-    const vendorExists = await Vendor.findOne({ name });
+    await validateCompanyAccess(req.user, companyId);
+
+    const trimmedName = trimString(name);
+    if (!trimmedName) {
+      return res.status(400).json({ message: 'Vendor name is required' });
+    }
+
+    const vendorExists = await Vendor.findOne({ companyId, name: trimmedName });
     if (vendorExists) {
-      return res.status(400).json({ message: 'Vendor with this name already exists' });
+      return res.status(400).json({ message: 'Vendor with this name already exists for this company' });
     }
 
     const certifications = extractCertificationUrls(req.files);
     const resolvedAddresses = resolveVendorAddresses(req.body);
 
     const vendor = new Vendor({
-      name,
+      name: trimmedName,
+      companyId,
       category: trimString(category),
       contactPerson,
       email,
@@ -144,7 +183,10 @@ export const createVendor = async (req, res) => {
     const createdVendor = await vendor.save();
     res.status(201).json(createdVendor);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    if (error.code === 11000) {
+      return res.status(400).json({ message: 'Vendor with this name already exists for this company' });
+    }
+    res.status(error.statusCode || (error.name === 'ValidationError' ? 400 : 500)).json({ message: error.message });
   }
 };
 
@@ -153,10 +195,24 @@ export const createVendor = async (req, res) => {
 // @access  Private
 export const getVendors = async (req, res) => {
   try {
-    const vendors = await Vendor.find({});
+    const { companyId } = req.query;
+    let filter = {};
+
+    if (companyId) {
+      await validateCompanyAccess(req.user, companyId);
+      filter = { companyId };
+    } else if (req.user.role !== ROLES.SUPER_ADMIN) {
+      const allowedCompanyIds = (req.user.allowedCompanies || []).map((id) => id._id || id);
+      if (allowedCompanyIds.length === 0) {
+        return res.json([]);
+      }
+      filter = { companyId: { $in: allowedCompanyIds } };
+    }
+
+    const vendors = await Vendor.find(filter).sort({ createdAt: -1 });
     res.json(vendors);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(error.statusCode || 500).json({ message: error.message });
   }
 };
 
@@ -165,13 +221,25 @@ export const getVendors = async (req, res) => {
 // @access  Private
 export const getVendorById = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid vendor ID' });
+    }
     const vendor = await Vendor.findById(req.params.id);
     if (!vendor) {
       return res.status(404).json({ message: 'Vendor not found' });
     }
+    if (!canAccessCompany(req.user, vendor.companyId)) {
+      return res.status(403).json({ message: 'Access denied for this company.' });
+    }
+    if (req.query.companyId) {
+      await validateCompanyAccess(req.user, req.query.companyId);
+      if (String(vendor.companyId) !== String(req.query.companyId)) {
+        return res.status(403).json({ message: 'Vendor does not belong to the selected company.' });
+      }
+    }
     res.json(vendor);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(error.statusCode || 500).json({ message: error.message });
   }
 };
 
@@ -180,24 +248,38 @@ export const getVendorById = async (req, res) => {
 // @access  Private
 export const getVendorDetails = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid vendor ID' });
+    }
     const { companyId = '' } = req.query;
     const vendor = await Vendor.findById(req.params.id);
     if (!vendor) {
       return res.status(404).json({ message: 'Vendor not found' });
     }
+    if (!canAccessCompany(req.user, vendor.companyId)) {
+      return res.status(403).json({ message: 'Access denied for this company.' });
+    }
+    if (companyId) {
+      await validateCompanyAccess(req.user, companyId);
+      if (String(vendor.companyId) !== String(companyId)) {
+        return res.status(403).json({ message: 'Vendor does not belong to the selected company.' });
+      }
+    }
+
+    const effectiveCompanyId = vendor.companyId;
 
     const [purchaseEntries, purchaseOrders, supplierLedger, expenses] = await Promise.all([
-      PurchaseEntry.find({ vendor: vendor._id })
+      PurchaseEntry.find({ vendor: vendor._id, companyId: effectiveCompanyId })
         .populate('poRef', 'poNumber')
         .populate('companyId')
         .sort({ purchaseDate: -1, createdAt: -1 }),
-      PurchaseOrder.find({ vendor: vendor._id })
+      PurchaseOrder.find({ vendor: vendor._id, companyId: effectiveCompanyId })
         .populate('companyId')
         .sort({ createdAt: -1 }),
       SupplierLedger.find({ vendor: vendor._id })
         .populate('purchaseEntry', 'purchaseVoucherNumber invoiceNumber totalAmount amountPaid paymentStatus')
         .sort({ date: 1, createdAt: 1 }),
-      Expense.find({})
+      Expense.find({ companyId: effectiveCompanyId })
         .populate('category', 'name')
         .populate('companyId')
         .sort({ date: -1, createdAt: -1 }),
@@ -210,11 +292,11 @@ export const getVendorDetails = async (req, res) => {
         purchaseOrders,
         supplierLedger,
         expenses,
-        companyId,
+        companyId: effectiveCompanyId,
       })
     );
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(error.statusCode || 500).json({ message: error.message });
   }
 };
 
@@ -223,8 +305,12 @@ export const getVendorDetails = async (req, res) => {
 // @access  Private (Admin Only)
 export const updateVendor = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid vendor ID' });
+    }
     const {
       name,
+      companyId,
       category,
       contactPerson,
       email,
@@ -244,6 +330,12 @@ export const updateVendor = async (req, res) => {
     if (!vendor) {
       return res.status(404).json({ message: 'Vendor not found' });
     }
+    if (!canAccessCompany(req.user, vendor.companyId)) {
+      return res.status(403).json({ message: 'Access denied for this company.' });
+    }
+    if (companyId !== undefined && String(companyId) !== '' && String(companyId) !== String(vendor.companyId)) {
+      return res.status(400).json({ message: 'A vendor cannot be moved to another company.' });
+    }
 
     if (name !== undefined) {
       const trimmedName = trimString(name);
@@ -251,9 +343,13 @@ export const updateVendor = async (req, res) => {
         return res.status(400).json({ message: 'Vendor name is required' });
       }
       if (trimmedName !== vendor.name) {
-        const duplicate = await Vendor.findOne({ name: trimmedName, _id: { $ne: vendor._id } });
+        const duplicate = await Vendor.findOne({
+          companyId: vendor.companyId,
+          name: trimmedName,
+          _id: { $ne: vendor._id },
+        });
         if (duplicate) {
-          return res.status(400).json({ message: 'Vendor with this name already exists' });
+          return res.status(400).json({ message: 'Vendor with this name already exists for this company' });
         }
       }
       vendor.name = trimmedName;
@@ -316,7 +412,10 @@ export const updateVendor = async (req, res) => {
     const updatedVendor = await vendor.save();
     res.json(updatedVendor);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    if (error.code === 11000) {
+      return res.status(400).json({ message: 'Vendor with this name already exists for this company' });
+    }
+    res.status(error.statusCode || (error.name === 'ValidationError' ? 400 : 500)).json({ message: error.message });
   }
 };
 
@@ -325,14 +424,32 @@ export const updateVendor = async (req, res) => {
 // @access  Private (Admin Only)
 export const deleteVendor = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid vendor ID' });
+    }
     const vendor = await Vendor.findById(req.params.id);
     if (!vendor) {
       return res.status(404).json({ message: 'Vendor not found' });
+    }
+    if (!canAccessCompany(req.user, vendor.companyId)) {
+      return res.status(403).json({ message: 'Access denied for this company.' });
+    }
+
+    const [hasPurchaseEntry, hasPurchaseOrder, hasLedger] = await Promise.all([
+      PurchaseEntry.exists({ vendor: vendor._id }),
+      PurchaseOrder.exists({ vendor: vendor._id }),
+      SupplierLedger.exists({ vendor: vendor._id }),
+    ]);
+
+    if (hasPurchaseEntry || hasPurchaseOrder || hasLedger) {
+      return res.status(400).json({
+        message: 'Cannot delete vendor with linked purchase entries, purchase orders, or ledger transactions.',
+      });
     }
 
     await vendor.deleteOne();
     res.json({ message: 'Vendor removed successfully' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(error.statusCode || 500).json({ message: error.message });
   }
 };

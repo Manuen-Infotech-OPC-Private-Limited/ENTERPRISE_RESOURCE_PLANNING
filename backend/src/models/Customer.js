@@ -5,7 +5,6 @@ const customerSchema = new mongoose.Schema(
     name: {
       type: String,
       required: true,
-      unique: true,
       trim: true,
     },
     companyName: {
@@ -86,6 +85,7 @@ const customerSchema = new mongoose.Schema(
     companyId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'CompanySetting',
+      required: true,
     },
     createdBy: {
       type: mongoose.Schema.Types.ObjectId,
@@ -94,7 +94,13 @@ const customerSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+    autoIndex: false,
   }
+);
+
+customerSchema.index(
+  { companyId: 1, name: 1 },
+  { unique: true }
 );
 
 const Customer = mongoose.model('Customer', customerSchema);

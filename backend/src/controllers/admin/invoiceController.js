@@ -1,9 +1,39 @@
+import mongoose from 'mongoose';
 import Invoice from '../../models/Invoice.js';
 import SaleInvoice from '../../models/SaleInvoice.js';
+import Customer from '../../models/Customer.js';
 import CompanySetting from '../../models/CompanySetting.js';
+import { ROLES } from '../../superAdmin/permissions.js';
 import { generateInvoiceBuffer, generateInvoiceHtml } from '../../utils/generateInvoice.js';
 import { computeSaleInvoiceTotals, enrichSaleInvoice } from '../../utils/calculations.js';
 import asyncHandler from 'express-async-handler';
+
+const canAccessCompany = (user, companyId) => {
+  if (!user || !companyId) return false;
+  if (user.role === ROLES.SUPER_ADMIN) return true;
+  return (user.allowedCompanies || []).some(
+    (id) => String(id._id || id) === String(companyId)
+  );
+};
+
+const validateCompanyAccess = async (user, companyId) => {
+  if (!companyId || !mongoose.Types.ObjectId.isValid(companyId)) {
+    const err = new Error('A valid company ID is required.');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!canAccessCompany(user, companyId)) {
+    const err = new Error('Access denied for this company.');
+    err.statusCode = 403;
+    throw err;
+  }
+  const companyExists = await CompanySetting.exists({ _id: companyId });
+  if (!companyExists) {
+    const err = new Error('Company not found.');
+    err.statusCode = 404;
+    throw err;
+  }
+};
 
 // =============================================
 // SALE INVOICE endpoints (used by Sales page)
@@ -27,6 +57,28 @@ export const createInvoice = asyncHandler(async (req, res) => {
     amountPaid,
     companyId,
   } = req.body;
+
+  await validateCompanyAccess(req.user, companyId);
+
+  if (customer) {
+    if (!mongoose.Types.ObjectId.isValid(customer)) {
+      res.status(400);
+      throw new Error('Invalid customer ID');
+    }
+    const customerDoc = await Customer.findById(customer).select('_id companyId');
+    if (!customerDoc) {
+      res.status(404);
+      throw new Error('Customer not found');
+    }
+    if (!canAccessCompany(req.user, customerDoc.companyId)) {
+      res.status(403);
+      throw new Error('Access denied for this customer\'s company.');
+    }
+    if (String(customerDoc.companyId) !== String(companyId)) {
+      res.status(400);
+      throw new Error('Selected customer does not belong to the selected company.');
+    }
+  }
 
   if (!customerName || !customerEmail) {
     res.status(400);
@@ -90,7 +142,7 @@ export const createInvoice = asyncHandler(async (req, res) => {
     amountDue: computed.amountDue,
     dueDate,
     createdBy: req.user._id,
-    ...(companyId ? { companyId } : {}),
+    companyId,
   });
 
   const createdInvoice = await invoice.save();
@@ -98,11 +150,25 @@ export const createInvoice = asyncHandler(async (req, res) => {
   res.status(201).json(enrichSaleInvoice(createdInvoice));
 });
 
-// @desc    Get all Sales Invoices
+// @desc    Get all Sales Invoices (scoped by authorized company)
 // @route   GET /api/invoices
 // @access  Private
 export const getInvoices = asyncHandler(async (req, res) => {
-  const invoices = await SaleInvoice.find({})
+  const { companyId } = req.query;
+  let filter = {};
+
+  if (companyId) {
+    await validateCompanyAccess(req.user, companyId);
+    filter = { companyId };
+  } else if (req.user.role !== ROLES.SUPER_ADMIN) {
+    const allowedCompanyIds = (req.user.allowedCompanies || []).map((id) => id._id || id);
+    if (allowedCompanyIds.length === 0) {
+      return res.json([]);
+    }
+    filter = { companyId: { $in: allowedCompanyIds } };
+  }
+
+  const invoices = await SaleInvoice.find(filter)
     .sort({ invoiceDate: -1, createdAt: -1 })
     .populate('createdBy', 'name email')
     .populate('companyId')
@@ -115,6 +181,10 @@ export const getInvoices = asyncHandler(async (req, res) => {
 // @route   GET /api/invoices/:id
 // @access  Private
 export const getInvoiceById = asyncHandler(async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    res.status(400);
+    throw new Error('Invalid invoice ID');
+  }
   const invoice = await SaleInvoice.findById(req.params.id)
     .populate('createdBy', 'name email')
     .populate('companyId')
@@ -123,6 +193,17 @@ export const getInvoiceById = asyncHandler(async (req, res) => {
     res.status(404);
     throw new Error('Invoice not found');
   }
+  if (!canAccessCompany(req.user, invoice.companyId?._id || invoice.companyId)) {
+    res.status(403);
+    throw new Error('Access denied for this company.');
+  }
+  if (req.query.companyId) {
+    await validateCompanyAccess(req.user, req.query.companyId);
+    if (String(invoice.companyId?._id || invoice.companyId) !== String(req.query.companyId)) {
+      res.status(403);
+      throw new Error('Invoice does not belong to the selected company.');
+    }
+  }
   res.json(enrichSaleInvoice(invoice));
 });
 
@@ -130,11 +211,19 @@ export const getInvoiceById = asyncHandler(async (req, res) => {
 // @route   PUT /api/invoices/:id/payment
 // @access  Private (Manager/Admin)
 export const updateInvoicePayment = asyncHandler(async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    res.status(400);
+    throw new Error('Invalid invoice ID');
+  }
   const { amountPaid: newPayment } = req.body;
   const invoice = await SaleInvoice.findById(req.params.id);
   if (!invoice) {
     res.status(404);
     throw new Error('Invoice not found');
+  }
+  if (!canAccessCompany(req.user, invoice.companyId)) {
+    res.status(403);
+    throw new Error('Access denied for this company.');
   }
 
   const additionalPayment = Number(newPayment);
@@ -164,10 +253,18 @@ export const updateInvoicePayment = asyncHandler(async (req, res) => {
 // @route   DELETE /api/invoices/:id
 // @access  Private (Admin Only)
 export const deleteInvoice = asyncHandler(async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    res.status(400);
+    throw new Error('Invalid invoice ID');
+  }
   const invoice = await SaleInvoice.findById(req.params.id);
   if (!invoice) {
     res.status(404);
     throw new Error('Invoice not found');
+  }
+  if (!canAccessCompany(req.user, invoice.companyId)) {
+    res.status(403);
+    throw new Error('Access denied for this company.');
   }
   await invoice.deleteOne();
   res.json({ message: 'Invoice removed successfully' });
@@ -177,6 +274,10 @@ export const deleteInvoice = asyncHandler(async (req, res) => {
 // @route   PUT /api/invoices/:id
 // @access  Private (Manager/Admin)
 export const updateInvoice = asyncHandler(async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    res.status(400);
+    throw new Error('Invalid invoice ID');
+  }
   const {
     customer,
     customerName,
@@ -198,8 +299,44 @@ export const updateInvoice = asyncHandler(async (req, res) => {
     res.status(404);
     throw new Error('Invoice not found');
   }
+  if (!canAccessCompany(req.user, invoice.companyId)) {
+    res.status(403);
+    throw new Error('Access denied for this company.');
+  }
+  if (
+    companyId !== undefined &&
+    String(companyId) !== '' &&
+    String(companyId) !== String(invoice.companyId)
+  ) {
+    res.status(400);
+    throw new Error('An invoice cannot be moved to another company.');
+  }
 
-  if (customer !== undefined) invoice.customer = customer || undefined;
+  if (customer !== undefined) {
+    if (customer) {
+      if (!mongoose.Types.ObjectId.isValid(customer)) {
+        res.status(400);
+        throw new Error('Invalid customer ID');
+      }
+      const customerDoc = await Customer.findById(customer).select('_id companyId');
+      if (!customerDoc) {
+        res.status(404);
+        throw new Error('Customer not found');
+      }
+      if (!canAccessCompany(req.user, customerDoc.companyId)) {
+        res.status(403);
+        throw new Error('Access denied for this customer\'s company.');
+      }
+      if (String(customerDoc.companyId) !== String(invoice.companyId)) {
+        res.status(400);
+        throw new Error('Selected customer does not belong to the invoice company.');
+      }
+      invoice.customer = customer;
+    } else {
+      invoice.customer = undefined;
+    }
+  }
+
   if (customerName !== undefined) invoice.customerName = customerName;
   if (customerCompany !== undefined) invoice.customerCompany = customerCompany;
   if (customerPhone !== undefined) invoice.customerPhone = customerPhone;
@@ -207,7 +344,6 @@ export const updateInvoice = asyncHandler(async (req, res) => {
   if (customerAddress !== undefined) invoice.customerAddress = customerAddress;
   if (customerGst !== undefined) invoice.customerGst = customerGst;
   if (dueDate !== undefined) invoice.dueDate = dueDate;
-  if (companyId !== undefined) invoice.companyId = companyId;
 
   if (items !== undefined) {
     let parsedItems = items;
@@ -242,20 +378,51 @@ export const updateInvoice = asyncHandler(async (req, res) => {
 // DOWNLOAD endpoint (Word / PDF)
 // =============================================
 
-async function loadNormalizedInvoice(id, companyId) {
-  let invoice = await SaleInvoice.findById(id);
-  if (!invoice) {
-    invoice = await Invoice.findById(id);
+async function loadNormalizedInvoice(id, user, requestedCompanyId) {
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    const err = new Error('Invalid invoice ID');
+    err.statusCode = 400;
+    throw err;
   }
+
+  let invoice = await SaleInvoice.findById(id);
+  let isLegacyInvoice = false;
+
+  if (!invoice && user?.role === ROLES.SUPER_ADMIN) {
+    invoice = await Invoice.findById(id);
+    if (invoice) isLegacyInvoice = true;
+  }
+
   if (!invoice) {
     const err = new Error('Invoice not found');
     err.statusCode = 404;
     throw err;
   }
 
+  if (!isLegacyInvoice) {
+    if (!canAccessCompany(user, invoice.companyId)) {
+      const err = new Error('Access denied for this company.');
+      err.statusCode = 403;
+      throw err;
+    }
+    if (requestedCompanyId) {
+      await validateCompanyAccess(user, requestedCompanyId);
+      if (String(invoice.companyId) !== String(requestedCompanyId)) {
+        const err = new Error('Invoice does not belong to the requested company.');
+        err.statusCode = 403;
+        throw err;
+      }
+    }
+  } else if (requestedCompanyId) {
+    await validateCompanyAccess(user, requestedCompanyId);
+  }
+
   const enriched = enrichSaleInvoice(invoice);
-  if (companyId) {
-    enriched.companyId = companyId;
+  // Always use the invoice's own companyId for branding (legacy Invoice fallback only if it has none)
+  if (!isLegacyInvoice) {
+    enriched.companyId = invoice.companyId;
+  } else if (requestedCompanyId) {
+    enriched.companyId = requestedCompanyId;
   }
 
   if (!enriched.client) enriched.client = enriched.customerName || 'N/A';
@@ -292,7 +459,7 @@ async function loadNormalizedInvoice(id, companyId) {
 export const previewInvoice = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { companyId } = req.query;
-  const invoiceData = await loadNormalizedInvoice(id, companyId);
+  const invoiceData = await loadNormalizedInvoice(id, req.user, companyId);
   const html = await generateInvoiceHtml(invoiceData);
   res.json({
     html,
@@ -307,7 +474,7 @@ export const downloadInvoice = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { format = 'pdf', companyId, inline } = req.query;
 
-  const invoiceData = await loadNormalizedInvoice(id, companyId);
+  const invoiceData = await loadNormalizedInvoice(id, req.user, companyId);
   const buffer = await generateInvoiceBuffer(invoiceData, format);
   const filename = `${invoiceData.invoiceNumber || 'invoice'}.${format === 'docx' ? 'docx' : 'pdf'}`;
   const mime =
