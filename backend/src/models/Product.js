@@ -25,9 +25,36 @@ const productSchema = new mongoose.Schema(
     description: {
       type: String,
     },
+    taxRate: {
+      type: Number,
+      min: 0,
+      max: 100,
+      default: null,
+    },
+    hsnCode: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    unit: {
+      type: String,
+      trim: true,
+      maxlength: 30,
+      default: '',
+    },
+    companyId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'CompanySetting',
+      required: true,
+    },
+    isActive: {
+      type: Boolean,
+      default: true,
+    },
   },
   {
     timestamps: true,
+    autoIndex: false,
   }
 );
 

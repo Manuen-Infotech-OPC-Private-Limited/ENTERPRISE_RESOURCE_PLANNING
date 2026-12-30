@@ -68,7 +68,6 @@ const Reports = () => {
 
   const [downloadingId, setDownloadingId] = useState(null);
   const [downloadType, setDownloadType] = useState(null); // 'docx' or 'pdf'
-  const [selectedCompanyId, setSelectedCompanyId] = useState('');
   const [downloadingExpId, setDownloadingExpId] = useState(null);
   const [downloadingPvId, setDownloadingPvId] = useState(null);
 
@@ -93,9 +92,6 @@ const Reports = () => {
         ]);
         setCategories(catRes.data);
         setCompanyProfiles(settingsRes.data);
-        if (settingsRes.data?.length > 0) {
-          setSelectedCompanyId(localStorage.getItem('selectedCompanyId') || settingsRes.data[0]._id);
-        }
       } catch (err) {
         console.error('Failed to load report metadata:', err);
       }
@@ -679,8 +675,8 @@ const Reports = () => {
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase font-bold text-slate-500 tracking-wider">
-                        <th className="px-6 py-4">Invoice details</th>
-                        <th className="px-6 py-4">Client Contact</th>
+                        <th className="px-6 py-4">Invoice Details</th>
+                        <th className="px-6 py-4">Customer</th>
                         <th className="px-6 py-4">Tax (GST)</th>
                         <th className="px-6 py-4">Total Amount (Gross)</th>
                         <th className="px-6 py-4 text-right">Download Formats</th>
@@ -725,7 +721,6 @@ const Reports = () => {
                                 <button
                                   onClick={() => {
                                     setSelectedInvoice(inv);
-                                    setSelectedCompanyId(inv.companyId?._id || inv.companyId || companyProfiles[0]?._id || '');
                                     setShowInvoicePreviewModal(true);
                                   }}
                                   className="inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-slate-700 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer"
@@ -783,18 +778,27 @@ const Reports = () => {
         icon={<FileText size={20} className="text-blue-500" />}
         previewEndpoint={
           selectedInvoice
-            ? `/invoices/${selectedInvoice._id}/preview?companyId=${selectedInvoice.companyId?._id || selectedInvoice.companyId || selectedCompanyId || ''}`
+            ? (() => {
+                const invCompanyId = selectedInvoice.companyId?._id || selectedInvoice.companyId || '';
+                return `/invoices/${selectedInvoice._id}/preview${invCompanyId ? `?companyId=${invCompanyId}` : ''}`;
+              })()
             : ''
         }
         downloadEndpoint={
           selectedInvoice
-            ? `/invoices/${selectedInvoice._id}/download?format=pdf&companyId=${selectedInvoice.companyId?._id || selectedInvoice.companyId || selectedCompanyId || ''}`
+            ? (() => {
+                const invCompanyId = selectedInvoice.companyId?._id || selectedInvoice.companyId || '';
+                return `/invoices/${selectedInvoice._id}/download?format=pdf${invCompanyId ? `&companyId=${invCompanyId}` : ''}`;
+              })()
             : ''
         }
         downloadFilename={`${selectedInvoice?.invoiceNumber || 'invoice'}.pdf`}
         docxEndpoint={
           selectedInvoice
-            ? `/invoices/${selectedInvoice._id}/download?format=docx&companyId=${selectedInvoice.companyId?._id || selectedInvoice.companyId || selectedCompanyId || ''}`
+            ? (() => {
+                const invCompanyId = selectedInvoice.companyId?._id || selectedInvoice.companyId || '';
+                return `/invoices/${selectedInvoice._id}/download?format=docx${invCompanyId ? `&companyId=${invCompanyId}` : ''}`;
+              })()
             : ''
         }
         docxFilename={`${selectedInvoice?.invoiceNumber || 'invoice'}.docx`}

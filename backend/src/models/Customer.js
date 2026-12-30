@@ -62,6 +62,12 @@ const customerSchema = new mongoose.Schema(
       default: '',
       trim: true,
     },
+    preferredPaymentMethod: {
+      type: String,
+      enum: ['', 'Cash', 'UPI', 'Bank Transfer', 'Credit Card', 'Debit Card', 'Cheque', 'Other'],
+      default: '',
+      trim: true,
+    },
     bankName: {
       type: String,
       trim: true,
@@ -98,10 +104,7 @@ const customerSchema = new mongoose.Schema(
   }
 );
 
-customerSchema.index(
-  { companyId: 1, name: 1 },
-  { unique: true }
-);
+customerSchema.index({ companyId: 1, name: 1 });
 
 const Customer = mongoose.model('Customer', customerSchema);
 

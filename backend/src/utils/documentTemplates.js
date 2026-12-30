@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { priceToWords } from './calculations.js';
+import { priceToWords, buildInvoiceGstSummaryRows } from './calculations.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -451,8 +451,9 @@ export function buildTaxInvoiceHtml(invoice, settings) {
     invoice.taxAmount !== undefined && invoice.taxAmount !== null
       ? Number(invoice.taxAmount)
       : (totalAmountVal * 18) / 118;
-  const cgstVal = taxAmountVal / 2;
-  const sgstVal = taxAmountVal / 2;
+  const round2 = (n) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+  const cgstVal = round2(taxAmountVal / 2);
+  const sgstVal = round2(taxAmountVal - cgstVal);
   const baseAmountVal = totalAmountVal - taxAmountVal;
   const amountPaidVal = Number(invoice.amountPaid) || 0;
   const amountDueVal =
@@ -462,8 +463,51 @@ export function buildTaxInvoiceHtml(invoice, settings) {
 
   const items = invoice.items || [];
   const totalQuantity = items.reduce((sum, item) => sum + Number(item.quantity ?? item.qty ?? 1), 0);
-  const effectiveGstPct = baseAmountVal > 0 ? Math.round((taxAmountVal / baseAmountVal) * 100) : 18;
-  const halfGstLabel = effectiveGstPct > 0 ? `${Number((effectiveGstPct / 2).toFixed(2))}%` : '9%';
+  const unitSet = new Set(items.map((item) => (typeof item.unit === 'string' ? item.unit.trim() : '')).filter(Boolean));
+  const commonUnit = unitSet.size === 1 && items.every((item) => (item.unit || '').trim() === [...unitSet][0])
+    ? [...unitSet][0]
+    : '';
+  const formatQtyWithUnit = (qty, unit) => {
+    const cleanUnit = typeof unit === 'string' ? unit.trim() : '';
+    return cleanUnit ? `${qty} ${cleanUnit}` : String(qty);
+  };
+
+  const explicitRates = items
+    .map((item) => (item.taxRate !== undefined && item.taxRate !== null && item.taxRate !== '' ? Number(item.taxRate) : null))
+    .filter((r) => r !== null && Number.isFinite(r));
+  const uniqueRates = [...new Set(explicitRates)];
+
+  let halfGstLabel;
+  if (taxAmountVal <= 0) {
+    halfGstLabel = '0%';
+  } else if (uniqueRates.length === 1) {
+    halfGstLabel = `${Number((uniqueRates[0] / 2).toFixed(2))}%`;
+  } else if (uniqueRates.length > 1) {
+    halfGstLabel = 'Mixed';
+  } else if (baseAmountVal > 0) {
+    const eff = Math.round(((taxAmountVal / baseAmountVal) * 100) * 100) / 100;
+    halfGstLabel = `${Number((eff / 2).toFixed(2))}%`;
+  } else {
+    halfGstLabel = '0%';
+  }
+
+  const discountAmountVal = Number(invoice.discountAmount || 0);
+  const itemsNetSum = items.reduce((sum, item) => {
+    const qty = Number(item.quantity ?? item.qty ?? 1);
+    const unitPrice = Number(item.unitPrice ?? item.price ?? 0);
+    const itemDisc = Number(item.discount || 0);
+    return sum + (item.subtotal !== undefined ? Number(item.subtotal) : qty * unitPrice - itemDisc);
+  }, 0);
+  const discountDeductedFromBase =
+    discountAmountVal > 0 && Math.abs((itemsNetSum - discountAmountVal) - baseAmountVal) < 0.05;
+
+  const gstSummaryRows = buildInvoiceGstSummaryRows({
+    items,
+    defaultHsnCode: settings.defaultHsnCode,
+    discountAmount: discountAmountVal,
+    baseAmount: baseAmountVal,
+    taxAmount: taxAmountVal,
+  });
 
   const itemRowsHtml = items
     .map((item, idx) => {
@@ -477,12 +521,25 @@ export function buildTaxInvoiceHtml(invoice, settings) {
           <td class="text-center">${idx + 1}</td>
           <td class="text-left">${escapeHtml(desc)}</td>
           <td class="text-center">${escapeHtml(item.hsnCode || settings.defaultHsnCode || 'N/A')}</td>
-          <td class="text-center">${escapeHtml(`${qty} Months`)}</td>
+          <td class="text-center">${escapeHtml(formatQtyWithUnit(qty, item.unit))}</td>
           <td class="text-right font-bold">${escapeHtml(formatWholeMoney(itemBase))}</td>
         </tr>
       `;
     })
     .join('');
+
+  const discountRowHtml =
+    discountDeductedFromBase
+      ? `
+      <tr>
+        <td></td>
+        <td class="text-left font-bold">Invoice Discount</td>
+        <td></td>
+        <td></td>
+        <td class="text-right font-bold">-${escapeHtml(formatWholeMoney(discountAmountVal))}</td>
+      </tr>
+    `
+      : '';
 
   const paymentRowsHtml =
     amountPaidVal > 0
@@ -541,6 +598,7 @@ export function buildTaxInvoiceHtml(invoice, settings) {
       </thead>
       <tbody>
         ${itemRowsHtml}
+        ${discountRowHtml}
         <tr>
           <td></td>
           <td class="text-left font-bold">CGST (${escapeHtml(halfGstLabel)})</td>
@@ -557,7 +615,7 @@ export function buildTaxInvoiceHtml(invoice, settings) {
         </tr>
         <tr class="summary-shaded">
           <td class="text-left" colspan="3">Total:</td>
-          <td class="text-center">${escapeHtml(`${totalQuantity} Months`)}</td>
+          <td class="text-center">${escapeHtml(formatQtyWithUnit(totalQuantity, commonUnit))}</td>
           <td class="text-right">${escapeHtml(formatWholeMoney(totalAmountVal))}</td>
         </tr>
         ${paymentRowsHtml}
@@ -568,23 +626,30 @@ export function buildTaxInvoiceHtml(invoice, settings) {
     <table class="grid">
       <thead>
         <tr>
-          <th class="text-center" style="width:85px;">HSN</th>
-          <th class="text-right">Amount</th>
-          <th class="text-right">CGST (${escapeHtml(halfGstLabel)})</th>
-          <th class="text-right">SGST (${escapeHtml(halfGstLabel)})</th>
+          <th class="text-center" style="width:95px;">HSN / SAC</th>
+          <th class="text-center" style="width:62px;">GST %</th>
+          <th class="text-right">Taxable Value</th>
+          <th class="text-right">CGST</th>
+          <th class="text-right">SGST</th>
           <th class="text-right">Total Tax Amount</th>
         </tr>
       </thead>
       <tbody>
+        ${gstSummaryRows
+          .map(
+            (row) => `
         <tr>
-          <td class="text-center">${escapeHtml(settings.defaultHsnCode || 'N/A')}</td>
-          <td class="text-right">${escapeHtml(formatWholeMoney(baseAmountVal))}</td>
-          <td class="text-right">${escapeHtml(formatWholeMoney(cgstVal))}</td>
-          <td class="text-right">${escapeHtml(formatWholeMoney(sgstVal))}</td>
-          <td class="text-right">${escapeHtml(formatWholeMoney(taxAmountVal))}</td>
-        </tr>
+          <td class="text-center">${escapeHtml(row.hsnCode)}</td>
+          <td class="text-center">${escapeHtml(`${row.taxRate}%`)}</td>
+          <td class="text-right">${escapeHtml(formatWholeMoney(row.taxableAmount))}</td>
+          <td class="text-right">${escapeHtml(formatWholeMoney(row.cgst))} (${escapeHtml(`${row.halfRate}%`)})</td>
+          <td class="text-right">${escapeHtml(formatWholeMoney(row.sgst))} (${escapeHtml(`${row.halfRate}%`)})</td>
+          <td class="text-right">${escapeHtml(formatWholeMoney(row.totalTax))}</td>
+        </tr>`
+          )
+          .join('')}
         <tr class="summary-shaded">
-          <td class="text-center">Total</td>
+          <td class="text-center" colspan="2">Total</td>
           <td class="text-right">${escapeHtml(formatWholeMoney(baseAmountVal))}</td>
           <td class="text-right">${escapeHtml(formatWholeMoney(cgstVal))}</td>
           <td class="text-right">${escapeHtml(formatWholeMoney(sgstVal))}</td>
@@ -640,15 +705,19 @@ export function buildPurchaseOrderHtml(poData, settings) {
 
   const vendorName = vendor.name || poData.customerName || 'Vendor';
   const vendorAddress = vendor.address || poData.customerAddress || 'N/A';
+  const vendorShipping = vendor.shippingAddressText || poData.customerShippingAddress || '';
   const vendorPhone = vendor.phone || poData.customerPhone || 'N/A';
   const vendorEmail = vendor.email || poData.customerEmail || '';
-  const vendorContact = vendor.contactPerson || '';
+  const vendorContact = vendor.contactPerson || poData.customerContact || '';
   const vendorGst = vendor.gstNumber || poData.customerGst || 'N/A';
+  const vendorPan = vendor.panNumber || poData.customerPan || '';
+  const paymentTerms = vendor.paymentTerms || poData.paymentTerms || '';
 
   const supplierBankName = vendor.bankName || poData.supplierBankName || '';
   const supplierHolder = vendor.accountHolderName || poData.supplierAccountHolderName || vendorName;
   const supplierAccount = vendor.accountNumber || poData.supplierAccountNumber || '';
   const supplierIfsc = vendor.ifscCode || poData.supplierIfscCode || '';
+  const hasSupplierBank = Boolean(supplierBankName || supplierAccount);
 
   const linkedEntry = poData.linkedEntry || null;
 
@@ -701,7 +770,9 @@ export function buildPurchaseOrderHtml(poData, settings) {
           ${vendorEmail ? `<div>Email : ${escapeHtml(vendorEmail)}</div>` : ''}
           <div>Phone No : ${escapeHtml(vendorPhone)}</div>
           <div>GSTIN : ${escapeHtml(vendorGst)}</div>
+          ${vendorPan ? `<div>PAN : ${escapeHtml(vendorPan)}</div>` : ''}
           <div class="preline">${escapeHtml(vendorAddress)}</div>
+          ${vendorShipping ? `<div class="preline" style="margin-top:4px;"><span class="muted-lbl">Ship To :</span> ${escapeHtml(vendorShipping)}</div>` : ''}
           ${poData.linkedInvoiceNumber ? `<div>Invoice No : <strong>${escapeHtml(poData.linkedInvoiceNumber)}</strong></div>` : ''}
         </div>
       </div>
@@ -713,7 +784,7 @@ export function buildPurchaseOrderHtml(poData, settings) {
           <div class="preline">${escapeHtml(settings.address || 'N/A')}</div>
           <div>Mobile No : ${escapeHtml(settings.mobile || settings.phone || 'N/A')}</div>
           <div>GST No : ${escapeHtml(settings.gstNumber || 'N/A')}</div>
-          ${vendor.paymentTerms ? `<div>Payment Terms : <strong>${escapeHtml(vendor.paymentTerms)}</strong></div>` : ''}
+          ${paymentTerms ? `<div>Payment Terms : <strong>${escapeHtml(paymentTerms)}</strong></div>` : ''}
         </div>
       </div>
     </div>
@@ -726,13 +797,13 @@ export function buildPurchaseOrderHtml(poData, settings) {
           <th class="text-center" style="width:58px;">Qty</th>
           <th class="text-right" style="width:90px;">Unit Price</th>
           <th class="text-center" style="width:65px;">GST Rate</th>
-          <th class="text-right" style="width:100px;">Total Cost</th>
+          <th class="text-right" style="width:105px;">Taxable Amt</th>
         </tr>
       </thead>
       <tbody>
         ${itemsHtml}
         <tr>
-          <td colspan="5" class="text-right font-bold">Subtotal:</td>
+          <td colspan="5" class="text-right font-bold">Subtotal (Pre-Tax):</td>
           <td class="text-right font-bold">${escapeHtml(formatWholeMoney(subTotalVal))}</td>
         </tr>
         <tr>
@@ -740,7 +811,7 @@ export function buildPurchaseOrderHtml(poData, settings) {
           <td class="text-right font-bold">${escapeHtml(formatWholeMoney(taxAmountVal))}</td>
         </tr>
         <tr class="summary-shaded">
-          <td colspan="5" class="text-right">Grand Total Cost:</td>
+          <td colspan="5" class="text-right">Grand Total (Incl. Tax):</td>
           <td class="text-right">${escapeHtml(formatWholeMoney(totalAmountVal))}</td>
         </tr>
         ${linkedPaymentHtml}
@@ -749,20 +820,15 @@ export function buildPurchaseOrderHtml(poData, settings) {
 
     <div class="footer-split">
       <div class="bank-block">
-        <h5>${supplierBankName ? 'Supplier Bank Details' : 'Payment Bank Details'}</h5>
-        ${supplierBankName
+        <h5>Supplier Bank Details</h5>
+        ${hasSupplierBank
       ? `
-          <p><span class="muted-lbl">A/c Holder's Name :</span> <strong>${escapeHtml(supplierHolder)}</strong></p>
-          <p><span class="muted-lbl">Bank Name :</span> <strong>${escapeHtml(supplierBankName)}</strong></p>
+          <p><span class="muted-lbl">A/c Holder's Name :</span> <strong>${escapeHtml(supplierHolder || 'N/A')}</strong></p>
+          <p><span class="muted-lbl">Bank Name :</span> <strong>${escapeHtml(supplierBankName || 'N/A')}</strong></p>
           <p><span class="muted-lbl">Account No :</span> <strong>${escapeHtml(supplierAccount || 'N/A')}</strong></p>
           <p><span class="muted-lbl">Branch &amp; IFS Code :</span> <strong>${escapeHtml(supplierIfsc || 'N/A')}</strong></p>
         `
-      : `
-          <p><span class="muted-lbl">A/c Holder's Name :</span> <strong>${escapeHtml(settings.accountHolderName || 'N/A')}</strong></p>
-          <p><span class="muted-lbl">Bank Name :</span> <strong>${escapeHtml(settings.bankName || 'N/A')}</strong></p>
-          <p><span class="muted-lbl">Account No :</span> <strong>${escapeHtml(settings.accountNumber || 'N/A')}</strong></p>
-          <p><span class="muted-lbl">Branch &amp; IFS Code :</span> <strong>${escapeHtml(settings.ifscCode || 'N/A')}</strong></p>
-        `
+      : `<p class="muted-lbl">Not provided</p>`
     }
       </div>
 

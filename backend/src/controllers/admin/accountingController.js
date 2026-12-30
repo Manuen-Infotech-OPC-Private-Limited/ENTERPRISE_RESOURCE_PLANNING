@@ -348,10 +348,19 @@ export const getReportsSummary = async (req, res) => {
 // @access  Private
 export const calculateQuotation = (req, res) => {
   try {
-    const { items = [], taxRate = 18, discountAmount = 0, isInterState = false } = req.body;
-    res.json(computeQuotationTotals({ items, taxRate, discountAmount, isInterState }));
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const { items, taxRate, discountAmount = 0, isInterState = false } = body;
+    res.json(
+      computeQuotationTotals({
+        items,
+        taxRate,
+        discountAmount,
+        isInterState,
+        validate: true,
+      })
+    );
   } catch (error) {
-    res.status(400).json({ message: error.message });
+    res.status(error.statusCode || 400).json({ message: error.message });
   }
 };
 

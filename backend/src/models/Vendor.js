@@ -14,12 +14,41 @@ const vendorAddressSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const alternateContactSchema = new mongoose.Schema(
+  {
+    name: { type: String, trim: true, default: '' },
+    phone: { type: String, trim: true, default: '' },
+    email: { type: String, trim: true, default: '' },
+  },
+  { _id: false }
+);
+
 const vendorSchema = new mongoose.Schema(
   {
     name: {
       type: String,
       required: true,
       trim: true,
+    },
+    legalName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    tradeName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    businessType: {
+      type: String,
+      enum: ['', 'Proprietorship', 'Partnership', 'LLP', 'Private Limited', 'Public Limited', 'OPC', 'Government', 'Other'],
+      default: '',
+    },
+    website: {
+      type: String,
+      trim: true,
+      default: '',
     },
     companyId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -37,8 +66,17 @@ const vendorSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    accountsEmail: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     phone: {
       type: String,
+    },
+    alternateContact: {
+      type: alternateContactSchema,
+      default: () => ({}),
     },
     address: {
       type: String,
@@ -87,18 +125,68 @@ const vendorSchema = new mongoose.Schema(
     gstCertificateUrl: {
       type: String,
     },
+    gstCertificatePublicId: {
+      type: String,
+    },
+    gstCertificateResourceType: {
+      type: String,
+    },
+    gstCertificateExpiryDate: {
+      type: Date,
+      default: null,
+    },
     panCardUrl: {
       type: String,
+    },
+    panCardPublicId: {
+      type: String,
+    },
+    panCardResourceType: {
+      type: String,
+    },
+    panCardExpiryDate: {
+      type: Date,
+      default: null,
     },
     incorporationProofUrl: {
       type: String,
     },
+    incorporationProofPublicId: {
+      type: String,
+    },
+    incorporationProofResourceType: {
+      type: String,
+    },
+    incorporationProofExpiryDate: {
+      type: Date,
+      default: null,
+    },
     msmeCertificateUrl: {
       type: String,
     },
+    msmeCertificatePublicId: {
+      type: String,
+    },
+    msmeCertificateResourceType: {
+      type: String,
+    },
+    msmeCertificateExpiryDate: {
+      type: Date,
+      default: null,
+    },
+    preferredPaymentMethod: {
+      type: String,
+      enum: ['', 'Cash', 'Bank Transfer', 'UPI', 'Card', 'Cheque'],
+      default: '',
+    },
     paymentTerms: {
       type: String,
+      trim: true,
       default: '',
+    },
+    isActive: {
+      type: Boolean,
+      default: true,
     },
     bankName: {
       type: String,

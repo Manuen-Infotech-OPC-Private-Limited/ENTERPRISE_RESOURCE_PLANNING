@@ -50,6 +50,16 @@ const quotationItemSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
+    allocatedDiscount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    taxableAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     itemGst: {
       type: Number,
       default: 0,
@@ -75,6 +85,13 @@ const quotationSchema = new mongoose.Schema(
     companyId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'CompanySetting',
+      required: function () {
+        return this.isNew;
+      },
+    },
+    customer: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Customer',
     },
     vendor: {
       type: String,
@@ -131,8 +148,13 @@ const quotationSchema = new mongoose.Schema(
     },
     taxRate: {
       type: Number,
-      default: 18,
+      default: null,
       min: 0,
+      max: 100,
+    },
+    isInterState: {
+      type: Boolean,
+      default: false,
     },
     subtotal: {
       type: Number,
@@ -141,6 +163,11 @@ const quotationSchema = new mongoose.Schema(
       min: 0,
     },
     discountAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    taxableAmount: {
       type: Number,
       default: 0,
       min: 0,
@@ -213,11 +240,14 @@ const quotationSchema = new mongoose.Schema(
     createdBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
-      required: true,
+      required: function () {
+        return this.isNew;
+      },
     },
   },
   {
     timestamps: true,
+    autoIndex: false,
   }
 );
 

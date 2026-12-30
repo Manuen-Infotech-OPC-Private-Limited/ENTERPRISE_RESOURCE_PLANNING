@@ -5,6 +5,7 @@ import {
   getVendorById,
   getVendorDetails,
   updateVendor,
+  updateVendorStatus,
   deleteVendor,
 } from '../../controllers/admin/vendorController.js';
 import { protect, authorizePermission } from '../../middlewares/authMiddleware.js';
@@ -24,6 +25,8 @@ router.route('/')
   .get(protect, authorizePermission('vendors', 'view'), getVendors);
 
 router.get('/:id/details', protect, authorizePermission('vendors', 'view'), getVendorDetails);
+
+router.patch('/:id/status', protect, authorizePermission('vendors', 'edit'), updateVendorStatus);
 
 router.route('/:id')
   .get(protect, authorizePermission('vendors', 'view'), getVendorById)

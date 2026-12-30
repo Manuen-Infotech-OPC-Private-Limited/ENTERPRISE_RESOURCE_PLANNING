@@ -83,7 +83,7 @@ const Dashboard = () => {
 
   // Quick-action cards differ by role
   const adminQuickActions = [
-    { label: 'Sales', icon: <FileSpreadsheet size={20} />, path: '/sales', color: 'blue', desc: 'Manage invoices & receipts' },
+    { label: 'Sales', icon: <FileSpreadsheet size={20} />, path: '/sales', color: 'blue', desc: 'Manage invoices & payments' },
     { label: 'Expenses', icon: <DollarSign size={20} />, path: '/expenses', color: 'emerald', desc: 'Track operational costs' },
     { label: 'Purchases', icon: <ShoppingBag size={20} />, path: '/purchases', color: 'amber', desc: 'POs, entries & vendors' },
     { label: 'Reports', icon: <Layers size={20} />, path: '/reports', color: 'purple', desc: 'Inspect operations reports' },

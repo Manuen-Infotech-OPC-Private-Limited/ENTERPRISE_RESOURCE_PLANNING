@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import API from '../../services/api';
 import { showAlert, showConfirm } from '../../components/ModalDialog';
 import DocumentPreviewModal from '../../components/DocumentPreviewModal';
@@ -23,6 +23,61 @@ import {
   Users
 } from 'lucide-react';
 
+const PAYMENT_TYPES = [
+  'Cash',
+  'UPI',
+  'Bank Transfer',
+  'Credit Card',
+  'Debit Card',
+  'Cheque',
+  'Other',
+];
+
+const getPaymentSummaryText = (inv) => {
+  const paid = Number(inv?.amountPaid || 0);
+  const entries = Array.isArray(inv?.payments) ? inv.payments : [];
+  if (entries.length === 0) {
+    return paid > 0 ? 'Payment type: Not recorded' : '';
+  }
+  const uniqueTypes = [...new Set(entries.map((p) => p?.paymentType).filter(Boolean))];
+  if (uniqueTypes.length === 0) return '';
+  if (uniqueTypes.length === 1) return `Via: ${uniqueTypes[0]}`;
+  if (uniqueTypes.length === 2) return `Via: ${uniqueTypes.join(', ')}`;
+  return `Via: ${uniqueTypes[0]} +${uniqueTypes.length - 1} more`;
+};
+
+const SERVICE_CATEGORIES = [
+  'Website Development',
+  'Mobile App Development',
+  'Software Development',
+  'SaaS Services',
+  'API Services',
+  'Maintenance Services',
+];
+
+const BILLING_UNITS = [
+  'Project',
+  'Month',
+  'Hour',
+  'Day',
+  'Year',
+  'License',
+  'Unit',
+  'Pcs',
+];
+
+const EMPTY_PRODUCT_FORM = {
+  name: '',
+  category: 'Website Development',
+  price: '',
+  description: '',
+  taxRate: '',
+  hsnCode: '',
+  unit: '',
+};
+
+const STANDARD_PAYMENT_TERMS = ['Immediate', 'Net 15', 'Net 30', 'Net 45', 'Net 60'];
+
 const EMPTY_CUSTOMER_FORM = {
   name: '',
   companyName: '',
@@ -38,6 +93,7 @@ const EMPTY_CUSTOMER_FORM = {
   gstNumber: '',
   panNumber: '',
   paymentTerms: '',
+  preferredPaymentMethod: '',
   bankName: '',
   accountNumber: '',
   ifscCode: '',
@@ -55,6 +111,7 @@ const Sales = () => {
   const [invoices, setInvoices] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [products, setProducts] = useState([]);
+  const [productsError, setProductsError] = useState('');
   const [companyProfiles, setCompanyProfiles] = useState([]);
 
   // Filter States
@@ -116,13 +173,29 @@ const Sales = () => {
 
   // Modals / Toggles
   const [showAddProduct, setShowAddProduct] = useState(false);
+  const [isEditingProduct, setIsEditingProduct] = useState(false);
+  const [editingProductId, setEditingProductId] = useState(null);
+  const [productSaving, setProductSaving] = useState(false);
+  const [prodUnitMode, setProdUnitMode] = useState('');
+  const [customProdUnit, setCustomProdUnit] = useState('');
+  const [productStatusUpdatingId, setProductStatusUpdatingId] = useState(null);
+  const [productSearch, setProductSearch] = useState('');
+  const [productCategoryFilter, setProductCategoryFilter] = useState('All');
+  const [productStatusFilter, setProductStatusFilter] = useState('All');
+  const [productSortBy, setProductSortBy] = useState('recent');
   const [showAddInvoice, setShowAddInvoice] = useState(false);
   const [showAddCustomer, setShowAddCustomer] = useState(false);
   const [isEditingCustomer, setIsEditingCustomer] = useState(false);
   const [editingCustomerId, setEditingCustomerId] = useState(null);
+  const [customerSaving, setCustomerSaving] = useState(false);
+  const [customerPaymentTermsMode, setCustomerPaymentTermsMode] = useState('');
+  const [customCustomerPaymentTerms, setCustomCustomerPaymentTerms] = useState('');
+  const [legacyCustomerPaymentTerms, setLegacyCustomerPaymentTerms] = useState('');
   const [showCustomerDetailsModal, setShowCustomerDetailsModal] = useState(false);
   const [customerDetailsData, setCustomerDetailsData] = useState(null);
   const [customerDetailsLoading, setCustomerDetailsLoading] = useState(false);
+  const [customerDetailsError, setCustomerDetailsError] = useState('');
+  const [customerDetailsTarget, setCustomerDetailsTarget] = useState(null);
   const [customerSearch, setCustomerSearch] = useState('');
   const [showExportModal, setShowExportModal] = useState(false);
   const [selectedInvoiceForExport, setSelectedInvoiceForExport] = useState(null);
@@ -135,11 +208,20 @@ const Sales = () => {
   // Form states
   const [customerForm, setCustomerForm] = useState(EMPTY_CUSTOMER_FORM);
   // 1. Product catalog
-  const [prodForm, setProdForm] = useState({
+  const [prodForm, setProdForm] = useState(EMPTY_PRODUCT_FORM);
+
+  const invoiceRowKeyRef = useRef(1);
+  const createInvoiceRow = (overrides = {}) => ({
+    _rowKey: invoiceRowKeyRef.current++,
+    _catalogId: '',
     name: '',
-    category: 'Website Development',
+    unit: '',
+    hsnCode: '',
+    quantity: 1,
     price: '',
-    description: '',
+    discount: 0,
+    taxRate: 18,
+    ...overrides,
   });
 
   // 2. Sale Invoice Form
@@ -152,24 +234,25 @@ const Sales = () => {
     customerAddress: '',
     customerGst: '',
     amountPaid: '0',
+    paymentType: '',
     companyId: '',
-    items: [{ name: '', quantity: 1, price: '', discount: 0, taxRate: 18 }],
+    items: [createInvoiceRow()],
   });
 
   // 3. Log sales payment receipts values
   const [payReceiptVal, setPayReceiptVal] = useState({});
+  const [payTypeVal, setPayTypeVal] = useState({});
+  const [editingInvoicePayments, setEditingInvoicePayments] = useState([]);
+  const [editingInvoiceLockedPaid, setEditingInvoiceLockedPaid] = useState(false);
   // Download state for invoice buttons
   const [downloadingInvId, setDownloadingInvId] = useState(null);
 
   const fetchData = async (companyIdOverride = activeCompanyId) => {
     try {
       setLoading(true);
-      const [settingsRes, prodRes] = await Promise.all([
-        API.get('/settings'),
-        API.get('/products'),
-      ]);
+      setProductsError('');
+      const settingsRes = await API.get('/settings');
       setCompanyProfiles(settingsRes.data);
-      setProducts(prodRes.data);
 
       const resolvedCompanyId =
         companyIdOverride ||
@@ -178,12 +261,23 @@ const Sales = () => {
         '';
       const reqParams = resolvedCompanyId ? { params: { companyId: resolvedCompanyId } } : undefined;
 
-      const [invRes, custRes] = await Promise.all([
+      const [invRes, custRes, prodResult] = await Promise.all([
         API.get('/invoices', reqParams),
         API.get('/customers', reqParams),
+        API.get('/products', reqParams).then(
+          (res) => ({ ok: true, data: res.data }),
+          (err) => ({ ok: false, error: err.response?.data?.message || 'Failed to load service products.' })
+        ),
       ]);
       setInvoices(invRes.data);
       setCustomers(custRes.data || []);
+
+      if (prodResult.ok) {
+        setProducts(prodResult.data || []);
+      } else {
+        setProducts([]);
+        setProductsError(prodResult.error);
+      }
 
       if (resolvedCompanyId && resolvedCompanyId !== activeCompanyId) {
         setActiveCompanyId(resolvedCompanyId);
@@ -219,12 +313,35 @@ const Sales = () => {
       setActiveCompanyId(nextCompanyId);
       setIsEditing(false);
       setEditingId(null);
+      setEditingInvoicePayments([]);
+      setEditingInvoiceLockedPaid(false);
       setShowAddInvoice(false);
       setIsEditingCustomer(false);
       setEditingCustomerId(null);
+      setCustomerSaving(false);
+      setCustomerPaymentTermsMode('');
+      setCustomCustomerPaymentTerms('');
+      setLegacyCustomerPaymentTerms('');
+      setCustomerForm(EMPTY_CUSTOMER_FORM);
       setShowAddCustomer(false);
       setShowCustomerDetailsModal(false);
       setCustomerDetailsData(null);
+      setCustomerDetailsError('');
+      setCustomerDetailsTarget(null);
+      setProducts([]);
+      setProductsError('');
+      setShowAddProduct(false);
+      setIsEditingProduct(false);
+      setEditingProductId(null);
+      setProductSaving(false);
+      setProdUnitMode('');
+      setCustomProdUnit('');
+      setProductStatusUpdatingId(null);
+      setProdForm(EMPTY_PRODUCT_FORM);
+      setProductSearch('');
+      setProductCategoryFilter('All');
+      setProductStatusFilter('All');
+      setProductSortBy('recent');
       setShowExportModal(false);
       setSelectedInvoiceForExport(null);
       setShowPreviewModal(false);
@@ -270,16 +387,119 @@ const Sales = () => {
     }
   };
 
-  // Submit Product
+  // Product CRUD & Status helpers
+  const formatServicePrice = (amount) =>
+    new Intl.NumberFormat('en-IN', {
+      style: 'currency',
+      currency: activeCurrency || 'INR',
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
+    }).format(Number(amount || 0));
+
+  const closeProductModal = () => {
+    setShowAddProduct(false);
+    setIsEditingProduct(false);
+    setEditingProductId(null);
+    setProductSaving(false);
+    setProdUnitMode('');
+    setCustomProdUnit('');
+    setProdForm(EMPTY_PRODUCT_FORM);
+  };
+
+  const openCreateProductModal = () => {
+    setIsEditingProduct(false);
+    setEditingProductId(null);
+    setProductSaving(false);
+    setProdUnitMode('');
+    setCustomProdUnit('');
+    setProdForm(EMPTY_PRODUCT_FORM);
+    setShowAddProduct(true);
+  };
+
+  const openEditProductModal = (prod) => {
+    const rawUnit = typeof prod.unit === 'string' ? prod.unit.trim() : '';
+    const isStandardUnit = BILLING_UNITS.includes(rawUnit);
+    setIsEditingProduct(true);
+    setEditingProductId(prod._id);
+    setProductSaving(false);
+    if (!rawUnit) {
+      setProdUnitMode('');
+      setCustomProdUnit('');
+    } else if (isStandardUnit) {
+      setProdUnitMode(rawUnit);
+      setCustomProdUnit('');
+    } else {
+      setProdUnitMode('Other');
+      setCustomProdUnit(rawUnit);
+    }
+    setProdForm({
+      name: prod.name || '',
+      category: prod.category || 'Website Development',
+      price: prod.price !== undefined && prod.price !== null ? String(prod.price) : '',
+      description: prod.description || '',
+      taxRate: prod.taxRate !== null && prod.taxRate !== undefined ? String(prod.taxRate) : '',
+      hsnCode: prod.hsnCode || '',
+      unit: rawUnit,
+    });
+    setShowAddProduct(true);
+  };
+
   const handleProductSubmit = async (e) => {
     e.preventDefault();
+    if (productSaving) return;
+    const resolvedUnit = prodUnitMode === 'Other' ? customProdUnit.trim() : prodUnitMode;
+    const commonPayload = {
+      name: prodForm.name,
+      category: prodForm.category,
+      price: prodForm.price,
+      description: prodForm.description,
+      taxRate: prodForm.taxRate === '' ? null : prodForm.taxRate,
+      hsnCode: prodForm.hsnCode.trim(),
+      unit: resolvedUnit,
+    };
     try {
-      await API.post('/products', prodForm);
-      setProdForm({ name: '', category: 'Website Development', price: '', description: '' });
-      setShowAddProduct(false);
-      fetchData();
+      setProductSaving(true);
+      if (isEditingProduct && editingProductId) {
+        await API.put(`/products/${editingProductId}`, commonPayload);
+        closeProductModal();
+        fetchData(effectiveCompanyId);
+        showAlert('Service product updated successfully.', { variant: 'success' });
+      } else {
+        if (!effectiveCompanyId) {
+          showAlert('Please select a company before creating a service product.');
+          return;
+        }
+        await API.post('/products', {
+          ...commonPayload,
+          companyId: effectiveCompanyId,
+        });
+        closeProductModal();
+        fetchData(effectiveCompanyId);
+        showAlert('Service product added successfully.', { variant: 'success' });
+      }
     } catch (err) {
-      showAlert(err.response?.data?.message || 'Error creating product.');
+      showAlert(err.response?.data?.message || (isEditingProduct ? 'Error updating service product.' : 'Error creating service product.'));
+    } finally {
+      setProductSaving(false);
+    }
+  };
+
+  const handleToggleProductStatus = async (prod) => {
+    if (productStatusUpdatingId) return;
+    const currentlyActive = prod.isActive !== false;
+    const nextActive = !currentlyActive;
+    try {
+      setProductStatusUpdatingId(prod._id);
+      await API.patch(`/products/${prod._id}/status`, { isActive: nextActive });
+      fetchData(effectiveCompanyId);
+      showAlert(
+        nextActive ? 'Service product activated.' : 'Service product deactivated.',
+        { variant: 'success' }
+      );
+    } catch (err) {
+      showAlert(err.response?.data?.message || 'Error updating service status.');
+    } finally {
+      setProductStatusUpdatingId(null);
     }
   };
 
@@ -289,7 +509,16 @@ const Sales = () => {
 
   const selectSavedCustomer = (customerId) => {
     if (!customerId) {
-      setInvoiceForm((prev) => ({ ...prev, customer: '' }));
+      setInvoiceForm((prev) => ({
+        ...prev,
+        customer: '',
+        customerName: '',
+        customerCompany: '',
+        customerPhone: '',
+        customerEmail: '',
+        customerAddress: '',
+        customerGst: '',
+      }));
       return;
     }
     const targetCompanyId = invoiceForm.companyId || effectiveCompanyId;
@@ -302,7 +531,7 @@ const Sales = () => {
     setInvoiceForm((prev) => ({
       ...prev,
       customer: matched._id,
-      customerName: matched.name || prev.customerName,
+      customerName: matched.name || '',
       customerCompany: matched.companyName || '',
       customerPhone: matched.phone || '',
       customerEmail: matched.email || '',
@@ -311,16 +540,56 @@ const Sales = () => {
     }));
   };
 
+  const closeCustomerModal = () => {
+    setShowAddCustomer(false);
+    setIsEditingCustomer(false);
+    setEditingCustomerId(null);
+    setCustomerSaving(false);
+    setCustomerPaymentTermsMode('');
+    setCustomCustomerPaymentTerms('');
+    setLegacyCustomerPaymentTerms('');
+    setCustomerForm(EMPTY_CUSTOMER_FORM);
+  };
+
   const openCreateCustomerModal = () => {
     setIsEditingCustomer(false);
     setEditingCustomerId(null);
+    setCustomerSaving(false);
+    setCustomerPaymentTermsMode('');
+    setCustomCustomerPaymentTerms('');
+    setLegacyCustomerPaymentTerms('');
     setCustomerForm(EMPTY_CUSTOMER_FORM);
     setShowAddCustomer(true);
   };
 
   const openEditCustomerModal = (cust) => {
+    const rawTerms = typeof cust.paymentTerms === 'string' ? cust.paymentTerms.trim() : '';
+    const isStandard = STANDARD_PAYMENT_TERMS.includes(rawTerms);
+    const isLegacyMethod = ['cash', 'upi', 'bank transfer', 'credit/debit card', 'credit card', 'debit card', 'card', 'cheque'].includes(
+      rawTerms.toLowerCase()
+    );
+
     setIsEditingCustomer(true);
     setEditingCustomerId(cust._id);
+    setCustomerSaving(false);
+    if (!rawTerms) {
+      setCustomerPaymentTermsMode('');
+      setCustomCustomerPaymentTerms('');
+      setLegacyCustomerPaymentTerms('');
+    } else if (isStandard) {
+      setCustomerPaymentTermsMode(rawTerms);
+      setCustomCustomerPaymentTerms('');
+      setLegacyCustomerPaymentTerms('');
+    } else if (isLegacyMethod) {
+      setCustomerPaymentTermsMode(rawTerms);
+      setCustomCustomerPaymentTerms('');
+      setLegacyCustomerPaymentTerms(rawTerms);
+    } else {
+      setCustomerPaymentTermsMode('Custom');
+      setCustomCustomerPaymentTerms(rawTerms);
+      setLegacyCustomerPaymentTerms('');
+    }
+
     setCustomerForm({
       name: cust.name || '',
       companyName: cust.companyName || '',
@@ -335,7 +604,8 @@ const Sales = () => {
       pincode: cust.pincode || '',
       gstNumber: cust.gstNumber || '',
       panNumber: cust.panNumber || '',
-      paymentTerms: cust.paymentTerms || '',
+      paymentTerms: rawTerms,
+      preferredPaymentMethod: cust.preferredPaymentMethod || '',
       bankName: cust.bankName || '',
       accountNumber: cust.accountNumber || '',
       ifscCode: cust.ifscCode || '',
@@ -347,26 +617,43 @@ const Sales = () => {
 
   const handleCustomerSubmit = async (e) => {
     e.preventDefault();
+    if (customerSaving) return;
+
+    const resolvedPaymentTerms =
+      customerPaymentTermsMode === 'Custom'
+        ? customCustomerPaymentTerms.trim()
+        : customerPaymentTermsMode;
+
+    const payload = {
+      ...customerForm,
+      paymentTerms: resolvedPaymentTerms,
+      preferredPaymentMethod: customerForm.preferredPaymentMethod || '',
+    };
+
     try {
+      setCustomerSaving(true);
       if (isEditingCustomer && editingCustomerId) {
-        await API.put(`/customers/${editingCustomerId}`, customerForm);
+        await API.put(`/customers/${editingCustomerId}`, payload);
+        closeCustomerModal();
+        fetchData();
+        showAlert('Customer updated successfully.');
       } else {
         if (!effectiveCompanyId) {
           showAlert('Please select a company before creating a customer.');
           return;
         }
         await API.post('/customers', {
-          ...customerForm,
+          ...payload,
           companyId: effectiveCompanyId,
         });
+        closeCustomerModal();
+        fetchData();
+        showAlert('Customer added successfully.', { variant: 'success' });
       }
-      setCustomerForm(EMPTY_CUSTOMER_FORM);
-      setIsEditingCustomer(false);
-      setEditingCustomerId(null);
-      setShowAddCustomer(false);
-      fetchData();
     } catch (err) {
       showAlert(err.response?.data?.message || 'Error saving customer.');
+    } finally {
+      setCustomerSaving(false);
     }
   };
 
@@ -381,22 +668,18 @@ const Sales = () => {
     try {
       await API.delete(`/customers/${custId}`);
       fetchData();
+      showAlert('Customer deleted successfully.');
     } catch (err) {
       showAlert(err.response?.data?.message || 'Error deleting customer.');
     }
   };
 
   const openCustomerDetails = async (customer) => {
+    setCustomerDetailsTarget(customer);
+    setCustomerDetailsError('');
     setCustomerDetailsData({
       customer,
-      summary: {
-        totalInvoiced: 0,
-        totalReceived: 0,
-        totalDue: 0,
-        invoiceCount: 0,
-        quotationCount: 0,
-        totalTransactions: 0,
-      },
+      summary: null,
       invoices: [],
       quotations: [],
     });
@@ -409,7 +692,7 @@ const Sales = () => {
       setCustomerDetailsData(res.data);
     } catch (err) {
       console.error(err);
-      showAlert(err.response?.data?.message || 'Failed to load customer details.');
+      setCustomerDetailsError(err.response?.data?.message || 'Failed to load customer details.');
     } finally {
       setCustomerDetailsLoading(false);
     }
@@ -418,13 +701,31 @@ const Sales = () => {
   const getCustomerInvoiceSummary = (cust) => {
     const custEmail = (cust.email || '').trim().toLowerCase();
     const custName = (cust.name || '').trim().toLowerCase();
-    const matched = filteredInvoices.filter((inv) => {
+    const custIdStr = String(cust._id || '');
+    const sameEmailCount = custEmail
+      ? companyCustomers.filter((c) => (c.email || '').trim().toLowerCase() === custEmail).length
+      : 0;
+    const sameNameCount = custName
+      ? companyCustomers.filter((c) => (c.name || '').trim().toLowerCase() === custName).length
+      : 0;
+    const allowEmailFallback = sameEmailCount === 1;
+    const allowNameFallback = sameNameCount === 1;
+    const companyInvoices = invoices.filter(
+      (inv) => !effectiveCompanyId || getDocCompanyId(inv) === String(effectiveCompanyId)
+    );
+    const matched = companyInvoices.filter((inv) => {
       const invCustId = inv.customer?._id || inv.customer;
-      if (invCustId && String(invCustId) === String(cust._id)) return true;
-      return (
-        (custEmail && (inv.customerEmail || '').trim().toLowerCase() === custEmail) ||
-        (custName && (inv.customerName || '').trim().toLowerCase() === custName)
-      );
+      if (invCustId) {
+        return Boolean(custIdStr && String(invCustId) === custIdStr);
+      }
+      const invEmail = (inv.customerEmail || '').trim().toLowerCase();
+      if (invEmail) {
+        return Boolean(allowEmailFallback && custEmail && invEmail === custEmail);
+      }
+      if (allowNameFallback && custName) {
+        return (inv.customerName || '').trim().toLowerCase() === custName;
+      }
+      return false;
     });
     if (matched.length === 0) return 'No Invoices';
     return matched.map((inv) => `${inv.invoiceNumber}`).join(', ');
@@ -436,64 +737,141 @@ const Sales = () => {
     return (
       (cust.name || '').toLowerCase().includes(q) ||
       (cust.companyName || '').toLowerCase().includes(q) ||
+      (cust.contactPerson || '').toLowerCase().includes(q) ||
       (cust.email || '').toLowerCase().includes(q) ||
       (cust.phone || '').toLowerCase().includes(q) ||
+      (cust.gstNumber || '').toLowerCase().includes(q) ||
+      (cust.panNumber || '').toLowerCase().includes(q) ||
       (cust.category || '').toLowerCase().includes(q) ||
-      (cust.city || '').toLowerCase().includes(q)
+      (cust.city || '').toLowerCase().includes(q) ||
+      (cust.state || '').toLowerCase().includes(q)
     );
   });
 
   // Delete product
   const handleDeleteProduct = async (prodId) => {
     const confirmed = await showConfirm({
-      title: 'Delete Product',
-      message: 'Are you sure you want to delete this catalogue product?',
+      title: 'Delete Service Product',
+      message: 'Are you sure you want to delete this service product? Existing invoices will not be affected.',
       confirmText: 'Delete',
       variant: 'danger',
     });
     if (!confirmed) return;
     try {
       await API.delete(`/products/${prodId}`);
-      fetchData();
+      fetchData(effectiveCompanyId);
+      showAlert('Service product deleted successfully.', { variant: 'success' });
     } catch (err) {
       showAlert(err.response?.data?.message || 'Error deleting product.');
     }
   };
 
+  const activeCatalogProducts = products.filter((p) => p.isActive !== false);
+
+  const filteredSortedProducts = [...products]
+    .filter((prod) => {
+      const q = productSearch.trim().toLowerCase();
+      const matchSearch =
+        !q ||
+        (prod.name || '').toLowerCase().includes(q) ||
+        (prod.description || '').toLowerCase().includes(q) ||
+        (prod.category || '').toLowerCase().includes(q) ||
+        (prod.hsnCode || '').toLowerCase().includes(q) ||
+        (prod.unit || '').toLowerCase().includes(q);
+      const matchCategory = productCategoryFilter === 'All' || prod.category === productCategoryFilter;
+      const isActive = prod.isActive !== false;
+      const matchStatus =
+        productStatusFilter === 'All' ||
+        (productStatusFilter === 'Active' && isActive) ||
+        (productStatusFilter === 'Inactive' && !isActive);
+      return matchSearch && matchCategory && matchStatus;
+    })
+    .sort((a, b) => {
+      if (productSortBy === 'name_asc') {
+        return (a.name || '').localeCompare(b.name || '');
+      }
+      if (productSortBy === 'price_asc') {
+        return Number(a.price || 0) - Number(b.price || 0);
+      }
+      if (productSortBy === 'price_desc') {
+        return Number(b.price || 0) - Number(a.price || 0);
+      }
+      return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+    });
+
   // Multi item sales invoices handlers
   const addInvoiceItem = () => {
-    setInvoiceForm({
-      ...invoiceForm,
-      items: [...invoiceForm.items, { name: '', quantity: 1, price: '', discount: 0, taxRate: 18 }]
-    });
+    setInvoiceForm((prev) => ({
+      ...prev,
+      items: [...prev.items, createInvoiceRow()],
+    }));
   };
 
   const updateInvoiceItem = (index, field, value) => {
-    const newItems = [...invoiceForm.items];
-    newItems[index][field] = value;
-    setInvoiceForm({ ...invoiceForm, items: newItems });
+    setInvoiceForm((prev) => ({
+      ...prev,
+      items: prev.items.map((item, i) => (i === index ? { ...item, [field]: value } : item)),
+    }));
   };
 
   const removeInvoiceItem = (index) => {
-    const newItems = invoiceForm.items.filter((_, i) => i !== index);
-    setInvoiceForm({ ...invoiceForm, items: newItems });
+    setInvoiceForm((prev) => ({
+      ...prev,
+      items: prev.items.filter((_, i) => i !== index),
+    }));
   };
 
-  // Pre-select predefined product into item row
+  // Pre-select predefined active product into item row
   const selectCatalogProduct = (index, prodId) => {
-    const matched = products.find(p => p._id === prodId);
+    if (!prodId) {
+      setInvoiceForm((prev) => ({
+        ...prev,
+        items: prev.items.map((item, i) => (i === index ? { ...item, _catalogId: '' } : item)),
+      }));
+      return;
+    }
+    const matched = products.find((p) => p._id === prodId && p.isActive !== false);
     if (!matched) return;
-    updateInvoiceItem(index, 'name', matched.name);
-    updateInvoiceItem(index, 'price', matched.price);
+    setInvoiceForm((prev) => ({
+      ...prev,
+      items: prev.items.map((item, i) => {
+        if (i !== index) return item;
+        const hasConfiguredTax = matched.taxRate !== null && matched.taxRate !== undefined && matched.taxRate !== '';
+        return {
+          ...item,
+          _catalogId: matched._id,
+          name: matched.name,
+          price: matched.price,
+          unit: matched.unit ? matched.unit : (item.unit || ''),
+          hsnCode: matched.hsnCode ? matched.hsnCode : (item.hsnCode || ''),
+          taxRate: hasConfiguredTax ? matched.taxRate : item.taxRate,
+        };
+      }),
+    }));
   };
+
+  const stripInvoiceItemMeta = (items = []) =>
+    items.map(({ _rowKey, _catalogId, ...rest }) => rest);
 
   const handleInvoiceSubmit = async (e) => {
     e.preventDefault();
+    const paidNum = Number(invoiceForm.amountPaid || 0);
+    if (!editingInvoiceLockedPaid && paidNum > 0 && !invoiceForm.paymentType) {
+      showAlert('Please select a payment type for the paid amount.');
+      return;
+    }
     try {
       setLoading(true);
+      const cleanItems = stripInvoiceItemMeta(invoiceForm.items);
       if (isEditing) {
-        const updatePayload = { ...invoiceForm };
+        const updatePayload = { ...invoiceForm, items: cleanItems };
         delete updatePayload.companyId;
+        if (editingInvoiceLockedPaid) {
+          delete updatePayload.amountPaid;
+          delete updatePayload.paymentType;
+        } else if (paidNum <= 0) {
+          updatePayload.paymentType = '';
+        }
         await API.put(`/invoices/${editingId}`, updatePayload);
       } else {
         const targetCompanyId = invoiceForm.companyId || effectiveCompanyId;
@@ -504,6 +882,8 @@ const Sales = () => {
         }
         await API.post('/invoices', {
           ...invoiceForm,
+          items: cleanItems,
+          paymentType: paidNum > 0 ? invoiceForm.paymentType : '',
           companyId: targetCompanyId,
         });
       }
@@ -516,11 +896,14 @@ const Sales = () => {
         customerAddress: '',
         customerGst: '',
         amountPaid: '0',
+        paymentType: '',
         companyId: effectiveCompanyId,
-        items: [{ name: '', quantity: 1, price: '', discount: 0, taxRate: 18 }],
+        items: [createInvoiceRow()],
       });
       setIsEditing(false);
       setEditingId(null);
+      setEditingInvoicePayments([]);
+      setEditingInvoiceLockedPaid(false);
       setShowAddInvoice(false);
       fetchData();
     } catch (err) {
@@ -531,8 +914,18 @@ const Sales = () => {
   };
 
   const handleEditInvoice = (inv) => {
+    const paymentsList = Array.isArray(inv.payments) ? inv.payments : [];
+    const invAmountPaid = Number(inv.amountPaid || 0);
+    const hasMultiOrSub =
+      paymentsList.length > 1 || paymentsList.some((p) => p && p.isInitial === false);
+    const hasSingleInitial =
+      paymentsList.length === 1 && paymentsList[0]?.isInitial === true;
+    const isLegacyPaid = paymentsList.length === 0 && invAmountPaid > 0;
+
     setIsEditing(true);
     setEditingId(inv._id);
+    setEditingInvoicePayments(paymentsList);
+    setEditingInvoiceLockedPaid(hasMultiOrSub || isLegacyPaid);
     setInvoiceForm({
       customer: inv.customer?._id || inv.customer || '',
       customerName: inv.customerName || '',
@@ -542,16 +935,21 @@ const Sales = () => {
       customerAddress: inv.customerAddress || '',
       customerGst: inv.customerGst || '',
       amountPaid: inv.amountPaid !== undefined ? inv.amountPaid.toString() : '0',
+      paymentType: hasSingleInitial ? (paymentsList[0].paymentType || '') : '',
       companyId: inv.companyId?._id || inv.companyId || companyProfiles[0]?._id || '',
       items: inv.items && inv.items.length > 0
-        ? inv.items.map(item => ({
-            name: item.name || item.description || '',
-            quantity: item.quantity || 1,
-            price: item.price || item.unitPrice || '',
-            discount: item.discount || 0,
-            taxRate: item.taxRate !== undefined ? item.taxRate : 18
-          }))
-        : [{ name: '', quantity: 1, price: '', discount: 0, taxRate: 18 }]
+        ? inv.items.map(item =>
+            createInvoiceRow({
+              name: item.name || item.description || '',
+              unit: item.unit || '',
+              hsnCode: item.hsnCode || '',
+              quantity: item.quantity || 1,
+              price: item.price || item.unitPrice || '',
+              discount: item.discount || 0,
+              taxRate: item.taxRate !== undefined ? item.taxRate : 18,
+            })
+          )
+        : [createInvoiceRow()]
     });
     setShowAddInvoice(true);
   };
@@ -579,6 +977,8 @@ const Sales = () => {
     setShowAddInvoice(false);
     setIsEditing(false);
     setEditingId(null);
+    setEditingInvoicePayments([]);
+    setEditingInvoiceLockedPaid(false);
     setInvoiceForm({
       customer: '',
       customerName: '',
@@ -588,8 +988,9 @@ const Sales = () => {
       customerAddress: '',
       customerGst: '',
       amountPaid: '0',
+      paymentType: '',
       companyId: effectiveCompanyId,
-      items: [{ name: '', quantity: 1, price: '', discount: 0, taxRate: 18 }],
+      items: [createInvoiceRow()],
     });
   };
 
@@ -597,15 +998,24 @@ const Sales = () => {
   const handleRecordSalesPayment = async (invId) => {
     const payVal = Number(payReceiptVal[invId]);
     if (isNaN(payVal) || payVal <= 0) {
-      showAlert('Please enter a valid paid amount.');
+      showAlert('Please enter a valid payment amount.');
+      return;
+    }
+    const selectedPayType = payTypeVal[invId] || '';
+    if (!selectedPayType) {
+      showAlert('Please select a payment type.');
       return;
     }
     try {
-      await API.put(`/invoices/${invId}/payment`, { amountPaid: payVal });
+      await API.put(`/invoices/${invId}/payment`, {
+        amountPaid: payVal,
+        paymentType: selectedPayType,
+      });
       setPayReceiptVal(prev => ({ ...prev, [invId]: '' }));
+      setPayTypeVal(prev => ({ ...prev, [invId]: '' }));
       fetchData();
     } catch (err) {
-      showAlert(err.response?.data?.message || 'Receipt tracking log failed.');
+      showAlert(err.response?.data?.message || 'Failed to record payment.');
     }
   };
 
@@ -643,6 +1053,8 @@ const Sales = () => {
               onClick={() => {
                 setIsEditing(false);
                 setEditingId(null);
+                setEditingInvoicePayments([]);
+                setEditingInvoiceLockedPaid(false);
                 setInvoiceForm({
                   customer: '',
                   customerName: '',
@@ -652,8 +1064,9 @@ const Sales = () => {
                   customerAddress: '',
                   customerGst: '',
                   amountPaid: '0',
+                  paymentType: '',
                   companyId: localStorage.getItem('selectedCompanyId') || companyProfiles[0]?._id || '',
-                  items: [{ name: '', quantity: 1, price: '', discount: 0, taxRate: 18 }],
+                  items: [createInvoiceRow()],
                 });
                 setShowAddInvoice(true);
               }}
@@ -674,7 +1087,7 @@ const Sales = () => {
 
           {activeTab === 'products' && hasPermission(user, 'sales', 'create') && (
             <button
-              onClick={() => setShowAddProduct(true)}
+              onClick={openCreateProductModal}
               className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-500 text-white px-4 py-2.5 rounded-xl font-semibold text-xs transition-all cursor-pointer shadow-lg shadow-blue-500/10"
             >
               <Plus size={16} /> Create Service Product
@@ -748,12 +1161,12 @@ const Sales = () => {
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase font-bold text-slate-500 tracking-wider">
-                    <th className="px-6 py-4">Invoice details</th>
-                    <th className="px-6 py-4">Client Contact</th>
-                    <th className="px-6 py-4">Total & Tax</th>
-                    <th className="px-6 py-4">Balances Dues</th>
-                    <th className="px-6 py-4">Invoice PDF & Actions</th>
-                    <th className="px-6 py-4">Record Receipt</th>
+                    <th className="px-6 py-4">Invoice Details</th>
+                    <th className="px-6 py-4">Customer</th>
+                    <th className="px-6 py-4">Total (Incl. Tax)</th>
+                    <th className="px-6 py-4">Balance & Status</th>
+                    <th className="px-6 py-4">Actions</th>
+                    <th className="px-6 py-4">Record Payment</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-sm">
@@ -790,6 +1203,11 @@ const Sales = () => {
                           <p className="text-[10px] text-slate-500 mt-1">
                             Paid: <span className="font-bold text-slate-700">{currencySymbol}{(inv.amountPaid || 0).toLocaleString()}</span>
                           </p>
+                          {getPaymentSummaryText(inv) && (
+                            <p className="text-[10px] text-slate-500 mt-0.5">
+                              {getPaymentSummaryText(inv)}
+                            </p>
+                          )}
                           <p className="text-[10px] text-slate-500 mt-0.5">
                             Status:
                             <span className={`ml-1 inline-flex text-[9px] font-black px-1.5 py-0.5 rounded-full ${inv.paymentStatus === 'Paid' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' :
@@ -847,27 +1265,40 @@ const Sales = () => {
                       <td className="px-6 py-4">
                         {inv.amountDue > 0 ? (
                           hasPermission(user, 'sales', 'pay') ? (
-                            <div className="flex items-center gap-2 max-w-[160px]">
-                              <input
-                                type="number"
-                                placeholder="Record Pay"
-                                value={payReceiptVal[inv._id] || ''}
-                                onChange={(e) => setPayReceiptVal({ ...payReceiptVal, [inv._id]: e.target.value })}
-                                className="w-20 bg-white border border-slate-200 rounded px-2 py-1 text-xs focus:outline-none focus:border-blue-500 text-slate-800"
-                              />
+                            <div className="flex flex-col gap-1.5 min-w-[205px]">
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="number"
+                                  placeholder="Enter Amount"
+                                  value={payReceiptVal[inv._id] || ''}
+                                  onChange={(e) => setPayReceiptVal({ ...payReceiptVal, [inv._id]: e.target.value })}
+                                  className="w-24 bg-white border border-slate-200 rounded px-2 py-1 text-xs focus:outline-none focus:border-blue-500 text-slate-800"
+                                />
+                                <select
+                                  value={payTypeVal[inv._id] || ''}
+                                  onChange={(e) => setPayTypeVal({ ...payTypeVal, [inv._id]: e.target.value })}
+                                  aria-label="Payment Type"
+                                  className="w-28 bg-white border border-slate-200 rounded px-1.5 py-1 text-xs focus:outline-none focus:border-blue-500 text-slate-800 cursor-pointer"
+                                >
+                                  <option value="">Type</option>
+                                  {PAYMENT_TYPES.map((type) => (
+                                    <option key={type} value={type}>{type}</option>
+                                  ))}
+                                </select>
+                              </div>
                               <button
                                 onClick={() => handleRecordSalesPayment(inv._id)}
-                                className="bg-emerald-600 hover:bg-emerald-500 text-white rounded px-2.5 py-1 text-xs font-bold transition-all cursor-pointer"
+                                className="w-full bg-emerald-600 hover:bg-emerald-500 text-white rounded px-2.5 py-1 text-xs font-bold whitespace-nowrap transition-all cursor-pointer"
                               >
-                                Log
+                                Add Payment
                               </button>
                             </div>
                           ) : (
-                            <span className="text-xs text-slate-400 font-medium">Due</span>
+                            <span className="text-xs text-slate-400 font-medium">Balance Due</span>
                           )
                         ) : (
                           <span className="inline-flex items-center gap-1 text-xs text-emerald-600 font-bold bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
-                            Paid Settled
+                            Fully Paid
                           </span>
                         )}
                       </td>
@@ -895,8 +1326,8 @@ const Sales = () => {
               type="text"
               value={customerSearch}
               onChange={(e) => setCustomerSearch(e.target.value)}
-              placeholder="Search name, company, email, city..."
-              className="h-9 w-full sm:w-64 bg-slate-50 border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500"
+              placeholder="Search name, company, GSTIN, PAN, email, phone..."
+              className="h-9 w-full sm:w-72 bg-slate-50 border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500"
             />
           </div>
 
@@ -963,6 +1394,8 @@ const Sales = () => {
                           onClick={() => {
                             setIsEditing(false);
                             setEditingId(null);
+                            setEditingInvoicePayments([]);
+                            setEditingInvoiceLockedPaid(false);
                             setInvoiceForm({
                               customer: cust._id,
                               customerName: cust.name || '',
@@ -972,8 +1405,9 @@ const Sales = () => {
                               customerAddress: buildCustomerAddressLine(cust) || '',
                               customerGst: cust.gstNumber || '',
                               amountPaid: '0',
+                              paymentType: '',
                               companyId: getDocCompanyId(cust) || effectiveCompanyId,
-                              items: [{ name: '', quantity: 1, price: '', discount: 0, taxRate: 18 }],
+                              items: [createInvoiceRow()],
                             });
                             setShowAddInvoice(true);
                           }}
@@ -1013,42 +1447,191 @@ const Sales = () => {
 
       {/* ================= TAB 3: SERVICE CATALOGUE ================= */}
       {!loading && activeTab === 'products' && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {products.length === 0 ? (
-            <div className="text-center py-12 text-slate-500 font-medium md:col-span-3">
-              No products configured in catalog catalogue.
+        <div className="space-y-6">
+          {/* Search, Filters & Sort Toolbar */}
+          <div className="bg-white border border-slate-200 p-4 rounded-2xl shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <input
+              type="text"
+              value={productSearch}
+              onChange={(e) => setProductSearch(e.target.value)}
+              placeholder="Search service name, description, or category..."
+              className="h-9 w-full lg:w-72 bg-slate-50 border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500"
+            />
+            <div className="flex flex-wrap items-center gap-2.5">
+              <select
+                value={productCategoryFilter}
+                onChange={(e) => setProductCategoryFilter(e.target.value)}
+                aria-label="Filter by category"
+                className="h-9 bg-slate-50 border border-slate-200 rounded-xl px-3 text-xs text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
+              >
+                <option value="All">All Categories</option>
+                {SERVICE_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
+
+              <select
+                value={productStatusFilter}
+                onChange={(e) => setProductStatusFilter(e.target.value)}
+                aria-label="Filter by status"
+                className="h-9 bg-slate-50 border border-slate-200 rounded-xl px-3 text-xs text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
+              >
+                <option value="All">All Statuses</option>
+                <option value="Active">Active</option>
+                <option value="Inactive">Inactive</option>
+              </select>
+
+              <select
+                value={productSortBy}
+                onChange={(e) => setProductSortBy(e.target.value)}
+                aria-label="Sort services"
+                className="h-9 bg-slate-50 border border-slate-200 rounded-xl px-3 text-xs text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
+              >
+                <option value="recent">Recently Added</option>
+                <option value="name_asc">Name: A–Z</option>
+                <option value="price_asc">Price: Low to High</option>
+                <option value="price_desc">Price: High to Low</option>
+              </select>
             </div>
-          ) : (
-            products.map((prod) => (
-              <div key={prod._id} className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm hover:border-slate-300 transition-all flex flex-col justify-between group">
-                <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <h4 className="font-extrabold text-base text-slate-800 leading-tight">{prod.name}</h4>
-                    <span className="inline-flex text-[9px] font-bold bg-blue-50 text-blue-600 px-2 py-0.5 rounded-full border border-blue-200">
-                      {prod.category}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-600 leading-relaxed mb-4">
-                    {prod.description || 'No descriptive description allocated.'}
-                  </p>
-                </div>
-                <div className="flex items-center justify-between pt-2 mt-2">
-                  <span className="text-lg font-black text-slate-900">{currencySymbol}{prod.price.toLocaleString()}</span>
-                  {hasPermission(user, 'sales', 'delete') && (
-                    <button
-                      onClick={() => handleDeleteProduct(prod._id)}
-                      className="p-1 bg-slate-50 hover:bg-red-50 text-slate-500 hover:text-red-650 border border-slate-200 hover:border-red-200 rounded cursor-pointer transition-colors opacity-0 group-hover:opacity-100"
-                    >
-                      <Trash size={14} />
-                    </button>
-                  )}
-                </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {productsError ? (
+              <div className="col-span-full bg-red-50 border border-red-200 rounded-2xl p-6 text-center space-y-2">
+                <p className="text-xs font-bold text-red-700">{productsError}</p>
+                <button
+                  type="button"
+                  onClick={() => fetchData(effectiveCompanyId)}
+                  className="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
+                >
+                  Retry
+                </button>
               </div>
-            ))
-          )}
+            ) : products.length === 0 ? (
+              <div className="col-span-full bg-white border border-slate-200 rounded-2xl text-center py-12 px-6 text-slate-500 font-medium text-xs">
+                No service products registered for this company yet. Click &quot;Create Service Product&quot; to add one.
+              </div>
+            ) : filteredSortedProducts.length === 0 ? (
+              <div className="col-span-full bg-white border border-slate-200 rounded-2xl text-center py-12 px-6 space-y-2">
+                <p className="text-slate-500 font-medium text-xs">
+                  {productSearch.trim()
+                    ? 'No service products match your search criteria.'
+                    : productCategoryFilter !== 'All'
+                      ? `No service products found in "${productCategoryFilter}".`
+                      : `No ${productStatusFilter.toLowerCase()} service products found.`}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProductSearch('');
+                    setProductCategoryFilter('All');
+                    setProductStatusFilter('All');
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 text-[11px] font-semibold cursor-pointer"
+                >
+                  Clear Filters
+                </button>
+              </div>
+            ) : (
+              filteredSortedProducts.map((prod) => {
+                const isActive = prod.isActive !== false;
+                return (
+                  <div
+                    key={prod._id}
+                    className={`border rounded-2xl p-6 shadow-sm transition-all flex flex-col justify-between ${
+                      isActive
+                        ? 'bg-white border-slate-200 hover:border-slate-300'
+                        : 'bg-slate-50 border-slate-200/80 opacity-85'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2 mb-3">
+                        <h4 className="font-extrabold text-base text-slate-800 leading-tight">{prod.name}</h4>
+                        <span
+                          className={`inline-flex text-[9px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${
+                            isActive
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-slate-200 text-slate-600 border-slate-300'
+                          }`}
+                        >
+                          {isActive ? 'Active' : 'Inactive'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 mb-3">
+                        <span className="inline-flex text-[9px] font-bold bg-blue-50 text-blue-600 px-2 py-0.5 rounded-full border border-blue-200">
+                          {prod.category}
+                        </span>
+                        {prod.hsnCode && (
+                          <span className="inline-flex text-[9px] font-bold bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full border border-slate-200">
+                            HSN/SAC: {prod.hsnCode}
+                          </span>
+                        )}
+                        {prod.taxRate !== null && prod.taxRate !== undefined && (
+                          <span className="inline-flex text-[9px] font-bold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-full border border-emerald-200">
+                            GST: {prod.taxRate}%
+                          </span>
+                        )}
+                        {prod.unit && (
+                          <span className="inline-flex text-[9px] font-bold bg-violet-50 text-violet-700 px-2 py-0.5 rounded-full border border-violet-200">
+                            Unit: {prod.unit}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-600 leading-relaxed mb-4">
+                        {prod.description || 'No description provided.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 mt-2">
+                      <span className="text-lg font-black text-slate-900">{formatServicePrice(prod.price)}</span>
+                      <div className="flex items-center gap-1.5">
+                        {hasPermission(user, 'sales', 'edit') && (
+                          <button
+                            type="button"
+                            onClick={() => openEditProductModal(prod)}
+                            title="Edit Service Product"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white hover:bg-blue-50 text-slate-600 hover:text-blue-600 border border-slate-200 hover:border-blue-200 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors"
+                          >
+                            <Edit size={12} />
+                            Edit
+                          </button>
+                        )}
+                        {hasPermission(user, 'sales', 'edit') && (
+                          <button
+                            type="button"
+                            disabled={productStatusUpdatingId === prod._id}
+                            onClick={() => handleToggleProductStatus(prod)}
+                            title={isActive ? 'Deactivate Service Product' : 'Activate Service Product'}
+                            className={`px-2.5 py-1.5 border rounded-lg text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-50 ${
+                              isActive
+                                ? 'bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-200'
+                                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+                            }`}
+                          >
+                            {productStatusUpdatingId === prod._id
+                              ? 'Updating...'
+                              : (isActive ? 'Deactivate' : 'Activate')}
+                          </button>
+                        )}
+                        {hasPermission(user, 'sales', 'delete') && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteProduct(prod._id)}
+                            title="Delete Service Product"
+                            className="p-1.5 bg-white hover:bg-red-50 text-slate-500 hover:text-red-600 border border-slate-200 hover:border-red-200 rounded-lg cursor-pointer transition-colors"
+                          >
+                            <Trash size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
         </div>
       )}
-      {/* ================= MODAL: ADD PRODUCT ================= */}
+      {/* ================= MODAL: ADD / EDIT PRODUCT ================= */}
       {showAddProduct && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in">
           <form
@@ -1057,11 +1640,14 @@ const Sales = () => {
           >
             {/* Header */}
             <div className="flex items-center justify-between px-6 py-4 bg-white">
-              <h3 className="text-base font-bold text-slate-900">Register Catalog Service</h3>
+              <h3 className="text-base font-bold text-slate-900">
+                {isEditingProduct ? 'Edit Service Product' : 'Register Catalog Service'}
+              </h3>
               <button
                 type="button"
-                onClick={() => setShowAddProduct(false)}
-                className="text-slate-400 hover:text-slate-700 cursor-pointer p-1 rounded-lg hover:bg-slate-100 transition-colors"
+                onClick={closeProductModal}
+                disabled={productSaving}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer p-1 rounded-lg hover:bg-slate-100 transition-colors disabled:opacity-50"
               >
                 ✕
               </button>
@@ -1070,7 +1656,7 @@ const Sales = () => {
             {/* Scrollable Form Content */}
             <div className="flex-1 overflow-y-auto p-6 space-y-4 custom-scrollbar bg-white">
               <div>
-                <label className="block text-[10px] font-bold text-slate-550 uppercase tracking-wider mb-1.5">Service Name</label>
+                <label className="block text-[10px] font-bold text-slate-550 uppercase tracking-wider mb-1.5">Service Name *</label>
                 <input
                   type="text"
                   required
@@ -1089,19 +1675,18 @@ const Sales = () => {
                     onChange={(e) => setProdForm({ ...prodForm, category: e.target.value })}
                     className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
                   >
-                    <option value="Website Development">Website Development</option>
-                    <option value="Mobile App Development">Mobile App Development</option>
-                    <option value="Software Development">Software Development</option>
-                    <option value="SaaS Services">SaaS Services</option>
-                    <option value="API Services">API Services</option>
-                    <option value="Maintenance Services">Maintenance Services</option>
+                    {SERVICE_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
                   </select>
                 </div>
 
                 <div>
-                  <label className="block text-[10px] font-bold text-slate-550 uppercase tracking-wider mb-1.5">Base Pricing</label>
+                  <label className="block text-[10px] font-bold text-slate-550 uppercase tracking-wider mb-1.5">Base Pricing *</label>
                   <input
                     type="number"
+                    min="0"
+                    step="any"
                     required
                     value={prodForm.price}
                     onChange={(e) => setProdForm({ ...prodForm, price: e.target.value })}
@@ -1109,6 +1694,65 @@ const Sales = () => {
                     placeholder="0.00"
                   />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-550 uppercase tracking-wider mb-1.5">GST Rate % (Optional)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="any"
+                    value={prodForm.taxRate}
+                    onChange={(e) => setProdForm({ ...prodForm, taxRate: e.target.value })}
+                    className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 transition-colors"
+                    placeholder="e.g. 18 or 0"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-550 uppercase tracking-wider mb-1.5">HSN/SAC Code (Optional)</label>
+                  <input
+                    type="text"
+                    maxLength={8}
+                    value={prodForm.hsnCode}
+                    onChange={(e) => setProdForm({ ...prodForm, hsnCode: e.target.value })}
+                    className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 uppercase focus:outline-none focus:border-blue-500 transition-colors"
+                    placeholder="e.g. 998314"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-550 uppercase tracking-wider mb-1.5">Billing Unit (Optional)</label>
+                <select
+                  value={prodUnitMode}
+                  onChange={(e) => {
+                    const nextMode = e.target.value;
+                    setProdUnitMode(nextMode);
+                    if (nextMode !== 'Other') {
+                      setCustomProdUnit('');
+                    }
+                  }}
+                  className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
+                >
+                  <option value="">Select Billing Unit</option>
+                  {BILLING_UNITS.map((u) => (
+                    <option key={u} value={u}>{u}</option>
+                  ))}
+                  <option value="Other">Other</option>
+                </select>
+                {prodUnitMode === 'Other' && (
+                  <input
+                    type="text"
+                    maxLength={30}
+                    value={customProdUnit}
+                    onChange={(e) => setCustomProdUnit(e.target.value)}
+                    className="w-full h-9 mt-2 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500"
+                    placeholder="Enter custom billing unit"
+                  />
+                )}
               </div>
 
               <div>
@@ -1127,16 +1771,18 @@ const Sales = () => {
             <div className="flex justify-end gap-3 px-6 py-4 bg-slate-50">
               <button
                 type="button"
-                onClick={() => setShowAddProduct(false)}
-                className="px-4 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-500 text-xs font-semibold cursor-pointer transition-all bg-white"
+                onClick={closeProductModal}
+                disabled={productSaving}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-500 text-xs font-semibold cursor-pointer transition-all bg-white disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-5 py-2.5 text-xs font-semibold cursor-pointer shadow-lg shadow-blue-500/10 transition-colors"
+                disabled={productSaving}
+                className="bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-5 py-2.5 text-xs font-semibold cursor-pointer shadow-lg shadow-blue-500/10 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                Register Package
+                {productSaving ? 'Saving...' : (isEditingProduct ? 'Save Changes' : 'Register Package')}
               </button>
             </div>
           </form>
@@ -1152,7 +1798,7 @@ const Sales = () => {
           >
             {/* Header */}
             <div className="flex items-center justify-between px-6 py-4 bg-white">
-              <h3 className="text-base font-bold text-slate-900">{isEditing ? 'Edit Tax Sale Invoice' : 'Draw Tax Sale Invoice'}</h3>
+              <h3 className="text-base font-bold text-slate-900">{isEditing ? 'Edit Tax Sale Invoice' : 'Create Tax Invoice'}</h3>
               <button
                 type="button"
                 onClick={closeInvoiceModal}
@@ -1277,126 +1923,228 @@ const Sales = () => {
                   </button>
                 </div>
 
-                {invoiceForm.items.length > 0 && (
-                  <div className="hidden md:grid grid-cols-12 gap-3 px-1 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                    <div className="col-span-3">Catalogue Auto-fill</div>
-                    <div className="col-span-3">Item Title / Detail</div>
-                    <div className="col-span-1 text-center">Qty</div>
-                    <div className="col-span-2">Price</div>
-                    <div className="col-span-1">Disc</div>
-                    <div className="col-span-2">GST %</div>
-                  </div>
-                )}
-
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   {invoiceForm.items.map((item, index) => (
-                    <div key={index} className="flex flex-col md:grid md:grid-cols-12 gap-3 bg-slate-50 border border-slate-200 p-2.5 rounded-xl relative items-center">
-                      
-                      {/* Catalogue Auto-fill */}
-                      <div className="col-span-3 w-full">
-                        <label className="block md:hidden text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1">Catalogue Auto-fill</label>
-                        <select
-                          onChange={(e) => selectCatalogProduct(index, e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer h-9"
-                        >
-                          <option value="">-- Auto fill --</option>
-                          {products.map(p => (
-                            <option key={p._id} value={p._id}>{p.name}</option>
-                          ))}
-                        </select>
+                    <div key={item._rowKey ?? index} className="bg-slate-50 border border-slate-200 p-3 rounded-xl space-y-2.5">
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                        {/* Catalogue Auto-fill */}
+                        <div className="md:col-span-4 w-full">
+                          <label className="block text-[9px] font-bold text-slate-500 uppercase tracking-wider mb-1">Catalogue Auto-fill</label>
+                          <select
+                            value={item._catalogId || ''}
+                            onChange={(e) => selectCatalogProduct(index, e.target.value)}
+                            className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer h-9"
+                          >
+                            <option value="">-- Auto fill --</option>
+                            {activeCatalogProducts.map(p => (
+                              <option key={p._id} value={p._id}>{p.name}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {/* Item Title / Detail */}
+                        <div className="md:col-span-5 w-full">
+                          <label className="block text-[9px] font-bold text-slate-500 uppercase tracking-wider mb-1">Item Title / Detail *</label>
+                          <input
+                            type="text"
+                            required
+                            value={item.name}
+                            onChange={(e) => updateInvoiceItem(index, 'name', e.target.value)}
+                            className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 h-9"
+                            placeholder="Item Title"
+                          />
+                        </div>
+
+                        {/* HSN/SAC & Remove */}
+                        <div className="md:col-span-3 w-full flex items-end gap-2">
+                          <div className="w-full">
+                            <label className="block text-[9px] font-bold text-slate-500 uppercase tracking-wider mb-1">HSN/SAC</label>
+                            <input
+                              type="text"
+                              maxLength={8}
+                              value={item.hsnCode || ''}
+                              onChange={(e) => updateInvoiceItem(index, 'hsnCode', e.target.value)}
+                              className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 uppercase focus:outline-none focus:border-blue-500 h-9"
+                              placeholder="4–8 digits (e.g. 998314)"
+                              title="Optional 4 to 8 digit HSN/SAC code"
+                            />
+                          </div>
+                          {invoiceForm.items.length > 1 ? (
+                            <button
+                              type="button"
+                              onClick={() => removeInvoiceItem(index)}
+                              className="text-red-500 hover:text-red-700 font-semibold cursor-pointer p-2 h-9 rounded-lg hover:bg-red-50 transition-colors shrink-0"
+                              title="Remove item row"
+                            >
+                              ✕
+                            </button>
+                          ) : (
+                            <div className="w-7 shrink-0" />
+                          )}
+                        </div>
                       </div>
 
-                      {/* Item Title / Detail */}
-                      <div className="col-span-3 w-full">
-                        <label className="block md:hidden text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1">Item Title / Detail</label>
-                        <input
-                          type="text"
-                          required
-                          value={item.name}
-                          onChange={(e) => updateInvoiceItem(index, 'name', e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 h-9"
-                          placeholder="Item Title"
-                        />
-                      </div>
+                      <div className="grid grid-cols-2 md:grid-cols-12 gap-2.5 items-end">
+                        {/* Billing Unit */}
+                        <div className="md:col-span-3 w-full">
+                          <label className="block text-[9px] font-bold text-slate-500 uppercase tracking-wider mb-1">Unit</label>
+                          <input
+                            type="text"
+                            list="billing-unit-options"
+                            maxLength={30}
+                            value={item.unit || ''}
+                            onChange={(e) => updateInvoiceItem(index, 'unit', e.target.value)}
+                            className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 h-9"
+                            placeholder="e.g. Month"
+                          />
+                        </div>
 
-                      {/* Qty */}
-                      <div className="col-span-1 w-full">
-                        <label className="block md:hidden text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1">Qty</label>
-                        <input
-                          type="number"
-                          required
-                          value={item.quantity}
-                          onChange={(e) => updateInvoiceItem(index, 'quantity', e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 h-9 text-center"
-                        />
-                      </div>
-
-                      {/* Price */}
-                      <div className="col-span-2 w-full">
-                        <label className="block md:hidden text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1">Price</label>
-                        <input
-                          type="number"
-                          required
-                          value={item.price}
-                          onChange={(e) => updateInvoiceItem(index, 'price', e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 h-9"
-                          placeholder="Price"
-                        />
-                      </div>
-
-                      {/* Discount */}
-                      <div className="col-span-1 w-full">
-                        <label className="block md:hidden text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1">Disc</label>
-                        <input
-                          type="number"
-                          value={item.discount}
-                          onChange={(e) => updateInvoiceItem(index, 'discount', e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 h-9"
-                          placeholder="Disc"
-                        />
-                      </div>
-
-                      {/* GST % & Action */}
-                      <div className="col-span-2 w-full flex items-center justify-between gap-2">
-                        <div className="w-full">
-                          <label className="block md:hidden text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1">GST %</label>
+                        {/* Qty */}
+                        <div className="md:col-span-2 w-full">
+                          <label className="block text-[9px] font-bold text-slate-500 uppercase tracking-wider mb-1">Qty *</label>
                           <input
                             type="number"
+                            required
+                            value={item.quantity}
+                            onChange={(e) => updateInvoiceItem(index, 'quantity', e.target.value)}
+                            className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 h-9 text-center"
+                          />
+                        </div>
+
+                        {/* Price */}
+                        <div className="md:col-span-3 w-full">
+                          <label className="block text-[9px] font-bold text-slate-500 uppercase tracking-wider mb-1">Price *</label>
+                          <input
+                            type="number"
+                            required
+                            value={item.price}
+                            onChange={(e) => updateInvoiceItem(index, 'price', e.target.value)}
+                            className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 h-9"
+                            placeholder="Price"
+                          />
+                        </div>
+
+                        {/* Discount */}
+                        <div className="md:col-span-2 w-full">
+                          <label className="block text-[9px] font-bold text-slate-500 uppercase tracking-wider mb-1">Disc</label>
+                          <input
+                            type="number"
+                            value={item.discount}
+                            onChange={(e) => updateInvoiceItem(index, 'discount', e.target.value)}
+                            className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 h-9"
+                            placeholder="0"
+                          />
+                        </div>
+
+                        {/* GST % */}
+                        <div className="md:col-span-2 w-full">
+                          <label className="block text-[9px] font-bold text-slate-500 uppercase tracking-wider mb-1">GST %</label>
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            step="any"
                             value={item.taxRate}
                             onChange={(e) => updateInvoiceItem(index, 'taxRate', e.target.value)}
                             className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 h-9 text-center"
                           />
                         </div>
-                        {invoiceForm.items.length > 1 ? (
-                          <button
-                            type="button"
-                            onClick={() => removeInvoiceItem(index)}
-                            className="text-red-500 hover:text-red-700 font-semibold cursor-pointer p-1 rounded hover:bg-slate-100 transition-colors"
-                          >
-                            ✕
-                          </button>
-                        ) : (
-                          <div className="w-5" />
-                        )}
                       </div>
-
                     </div>
                   ))}
+                  <datalist id="billing-unit-options">
+                    {BILLING_UNITS.map((u) => (
+                      <option key={u} value={u} />
+                    ))}
+                  </datalist>
                 </div>
               </div>
 
               {/* Payment logged */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Advanced Paid</label>
-                  <input
-                    type="number"
-                    value={invoiceForm.amountPaid}
-                    onChange={(e) => setInvoiceForm({ ...invoiceForm, amountPaid: e.target.value })}
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3.5 text-slate-800 text-xs focus:outline-none focus:border-blue-500 h-9"
-                    placeholder="0.00"
-                  />
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Amount Paid</label>
+                    <input
+                      type="number"
+                      readOnly={isEditing && editingInvoiceLockedPaid}
+                      value={invoiceForm.amountPaid}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        const nextNum = Number(nextVal || 0);
+                        setInvoiceForm({
+                          ...invoiceForm,
+                          amountPaid: nextVal,
+                          paymentType: nextNum > 0 ? invoiceForm.paymentType : '',
+                        });
+                      }}
+                      className={`w-full border border-slate-200 rounded-xl px-3.5 text-xs focus:outline-none h-9 ${
+                        isEditing && editingInvoiceLockedPaid
+                          ? 'bg-slate-100 text-slate-500 cursor-not-allowed'
+                          : 'bg-white text-slate-800 focus:border-blue-500'
+                      }`}
+                      placeholder="0.00"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                      Payment Type{!editingInvoiceLockedPaid && Number(invoiceForm.amountPaid || 0) > 0 ? ' *' : ''}
+                    </label>
+                    <select
+                      value={invoiceForm.paymentType || ''}
+                      disabled={(isEditing && editingInvoiceLockedPaid) || Number(invoiceForm.amountPaid || 0) <= 0}
+                      required={!editingInvoiceLockedPaid && Number(invoiceForm.amountPaid || 0) > 0}
+                      onChange={(e) => setInvoiceForm({ ...invoiceForm, paymentType: e.target.value })}
+                      className="w-full border border-slate-200 rounded-xl px-3.5 text-xs focus:outline-none h-9 bg-white text-slate-800 focus:border-blue-500 cursor-pointer disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                    >
+                      <option value="">Select Payment Type</option>
+                      {PAYMENT_TYPES.map((type) => (
+                        <option key={type} value={type}>{type}</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
+
+                {isEditing && editingInvoicePayments.length > 0 && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                      <h4 className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Recorded Payments</h4>
+                      <span className="text-[10px] text-slate-500">
+                        Use Add Payment in the invoice table to record additional payments.
+                      </span>
+                    </div>
+                    <div className="border border-slate-200 rounded-lg overflow-hidden bg-white">
+                      <table className="w-full text-left border-collapse text-[11px]">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold text-slate-500 uppercase">
+                          <tr>
+                            <th className="py-1.5 px-3">Date</th>
+                            <th className="py-1.5 px-3">Payment Type</th>
+                            <th className="py-1.5 px-3 text-right">Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {editingInvoicePayments.map((p, idx) => (
+                            <tr key={p._id || idx}>
+                              <td className="py-1.5 px-3 text-slate-600">
+                                {p.paymentDate ? new Date(p.paymentDate).toLocaleDateString() : 'N/A'}
+                              </td>
+                              <td className="py-1.5 px-3 font-semibold text-slate-700">{p.paymentType || 'Not recorded'}</td>
+                              <td className="py-1.5 px-3 text-right font-bold text-emerald-700">
+                                {currencySymbol}{Number(p.amount || 0).toLocaleString()}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {isEditing && editingInvoiceLockedPaid && editingInvoicePayments.length === 0 && (
+                  <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                    Payment type: Not recorded for existing payment total. Use Add Payment in the invoice table to record additional payments.
+                  </p>
+                )}
               </div>
 
             </div>
@@ -1415,7 +2163,7 @@ const Sales = () => {
                 disabled={loading}
                 className="bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-5 py-2.5 text-xs font-semibold cursor-pointer shadow-lg shadow-blue-500/10 transition-all"
               >
-                {loading ? (isEditing ? 'Saving Changes...' : 'Compiling corporate PDF...') : (isEditing ? 'Save Changes' : 'Get Invoice')}
+                {loading ? (isEditing ? 'Saving Changes...' : 'Creating Invoice...') : (isEditing ? 'Save Changes' : 'Create Invoice')}
               </button>
             </div>
           </form>
@@ -1547,7 +2295,7 @@ const Sales = () => {
               </h3>
               <button
                 type="button"
-                onClick={() => setShowAddCustomer(false)}
+                onClick={closeCustomerModal}
                 className="text-slate-400 hover:text-slate-700 cursor-pointer p-1 rounded-lg hover:bg-slate-100 transition-colors"
               >
                 ✕
@@ -1557,10 +2305,11 @@ const Sales = () => {
             <div className="flex-1 overflow-y-auto p-6 space-y-4 custom-scrollbar bg-white">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Customer Name</label>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Customer Name *</label>
                   <input
                     type="text"
                     required
+                    maxLength={150}
                     value={customerForm.name}
                     onChange={(e) => setCustomerForm({ ...customerForm, name: e.target.value })}
                     className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500"
@@ -1571,6 +2320,7 @@ const Sales = () => {
                   <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Company Name</label>
                   <input
                     type="text"
+                    maxLength={150}
                     value={customerForm.companyName}
                     onChange={(e) => setCustomerForm({ ...customerForm, companyName: e.target.value })}
                     className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500"
@@ -1584,6 +2334,7 @@ const Sales = () => {
                   <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Contact Person</label>
                   <input
                     type="text"
+                    maxLength={100}
                     value={customerForm.contactPerson}
                     onChange={(e) => setCustomerForm({ ...customerForm, contactPerson: e.target.value })}
                     className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500"
@@ -1604,7 +2355,7 @@ const Sales = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Email Address</label>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Email Address *</label>
                   <input
                     type="email"
                     required
@@ -1617,7 +2368,7 @@ const Sales = () => {
                 <div>
                   <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Phone Number</label>
                   <input
-                    type="text"
+                    type="tel"
                     value={customerForm.phone}
                     onChange={(e) => setCustomerForm({ ...customerForm, phone: e.target.value })}
                     className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500"
@@ -1626,15 +2377,15 @@ const Sales = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">GSTIN</label>
                   <input
                     type="text"
                     value={customerForm.gstNumber}
                     onChange={(e) => setCustomerForm({ ...customerForm, gstNumber: e.target.value })}
-                    className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500"
-                    placeholder="GSTIN"
+                    className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 uppercase focus:outline-none focus:border-blue-500"
+                    placeholder="27ABCDE1234F1Z5"
                   />
                 </div>
                 <div>
@@ -1643,22 +2394,58 @@ const Sales = () => {
                     type="text"
                     value={customerForm.panNumber}
                     onChange={(e) => setCustomerForm({ ...customerForm, panNumber: e.target.value })}
-                    className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500"
-                    placeholder="PAN"
+                    className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 uppercase focus:outline-none focus:border-blue-500"
+                    placeholder="ABCDE1234F"
                   />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Payment Type</label>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Payment Terms</label>
                   <select
-                    value={customerForm.paymentTerms}
-                    onChange={(e) => setCustomerForm({ ...customerForm, paymentTerms: e.target.value })}
+                    value={customerPaymentTermsMode}
+                    onChange={(e) => {
+                      const nextMode = e.target.value;
+                      setCustomerPaymentTermsMode(nextMode);
+                      if (nextMode !== 'Custom') {
+                        setCustomCustomerPaymentTerms('');
+                      }
+                    }}
                     className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
                   >
-                    <option value="">Select Payment Type</option>
-                    <option value="Cash">Cash</option>
-                    <option value="Credit/Debit Card">Credit/Debit Card</option>
-                    <option value="UPI">UPI</option>
-                    <option value="Bank Transfer">Bank Transfer</option>
+                    <option value="">Select Payment Terms</option>
+                    {legacyCustomerPaymentTerms && (
+                      <option value={legacyCustomerPaymentTerms}>
+                        {legacyCustomerPaymentTerms} (Legacy)
+                      </option>
+                    )}
+                    {STANDARD_PAYMENT_TERMS.map((term) => (
+                      <option key={term} value={term}>{term}</option>
+                    ))}
+                    <option value="Custom">Custom</option>
+                  </select>
+                  {customerPaymentTermsMode === 'Custom' && (
+                    <input
+                      type="text"
+                      value={customCustomerPaymentTerms}
+                      onChange={(e) => setCustomCustomerPaymentTerms(e.target.value)}
+                      className="w-full h-9 mt-2 bg-white border border-slate-200 rounded-xl px-3 text-xs text-slate-800 focus:outline-none focus:border-blue-500"
+                      placeholder="Enter custom payment terms"
+                    />
+                  )}
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Preferred Payment Method</label>
+                  <select
+                    value={customerForm.preferredPaymentMethod}
+                    onChange={(e) => setCustomerForm({ ...customerForm, preferredPaymentMethod: e.target.value })}
+                    className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
+                  >
+                    <option value="">Select Preferred Payment Method</option>
+                    {PAYMENT_TYPES.map((method) => (
+                      <option key={method} value={method}>{method}</option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -1667,6 +2454,7 @@ const Sales = () => {
                 <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Street / Billing Address</label>
                 <input
                   type="text"
+                  maxLength={300}
                   value={customerForm.address}
                   onChange={(e) => setCustomerForm({ ...customerForm, address: e.target.value })}
                   className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500"
@@ -1744,6 +2532,7 @@ const Sales = () => {
                     <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Account Number</label>
                     <input
                       type="text"
+                      maxLength={34}
                       value={customerForm.accountNumber}
                       onChange={(e) => setCustomerForm({ ...customerForm, accountNumber: e.target.value })}
                       className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500"
@@ -1756,8 +2545,8 @@ const Sales = () => {
                       type="text"
                       value={customerForm.ifscCode}
                       onChange={(e) => setCustomerForm({ ...customerForm, ifscCode: e.target.value })}
-                      className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500"
-                      placeholder="IFSC Code"
+                      className="w-full h-10 bg-white border border-slate-200 rounded-xl px-3.5 text-xs text-slate-800 uppercase focus:outline-none focus:border-blue-500"
+                      placeholder="HDFC0000104"
                     />
                   </div>
                 </div>
@@ -1767,6 +2556,7 @@ const Sales = () => {
                 <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Notes</label>
                 <textarea
                   rows="2"
+                  maxLength={1000}
                   value={customerForm.notes}
                   onChange={(e) => setCustomerForm({ ...customerForm, notes: e.target.value })}
                   className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-xs text-slate-800 focus:outline-none focus:border-blue-500 resize-none"
@@ -1778,16 +2568,18 @@ const Sales = () => {
             <div className="flex justify-end gap-3 px-6 py-4 bg-slate-50">
               <button
                 type="button"
-                onClick={() => setShowAddCustomer(false)}
-                className="px-4 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-500 text-xs font-semibold cursor-pointer bg-white"
+                onClick={closeCustomerModal}
+                disabled={customerSaving}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-500 text-xs font-semibold cursor-pointer bg-white disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-5 py-2.5 text-xs font-semibold cursor-pointer shadow-lg shadow-blue-500/10"
+                disabled={customerSaving}
+                className="bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-5 py-2.5 text-xs font-semibold cursor-pointer shadow-lg shadow-blue-500/10 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                {isEditingCustomer ? 'Save Changes' : 'Add Customer'}
+                {customerSaving ? 'Saving...' : (isEditingCustomer ? 'Save Changes' : 'Add Customer')}
               </button>
             </div>
           </form>
@@ -1809,6 +2601,8 @@ const Sales = () => {
                 onClick={() => {
                   setShowCustomerDetailsModal(false);
                   setCustomerDetailsData(null);
+                  setCustomerDetailsError('');
+                  setCustomerDetailsTarget(null);
                 }}
                 className="absolute top-6 right-6 text-slate-400 hover:text-slate-700 transition-colors cursor-pointer p-1.5 hover:bg-slate-100 rounded-lg"
               >
@@ -1837,6 +2631,33 @@ const Sales = () => {
                 <div className="text-slate-500 text-center py-20">
                   <div className="w-10 h-10 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
                   <p className="text-xs font-bold tracking-wide text-slate-500">Loading customer profile and transactions...</p>
+                </div>
+              ) : customerDetailsError ? (
+                <div className="bg-red-50 border border-red-200 rounded-2xl p-8 text-center space-y-3">
+                  <AlertTriangle size={28} className="text-red-500 mx-auto" />
+                  <p className="text-sm font-bold text-red-700">Failed to load customer details</p>
+                  <p className="text-xs text-red-600">{customerDetailsError}</p>
+                  <div className="flex items-center justify-center gap-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => customerDetailsTarget && openCustomerDetails(customerDetailsTarget)}
+                      className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCustomerDetailsModal(false);
+                        setCustomerDetailsData(null);
+                        setCustomerDetailsError('');
+                        setCustomerDetailsTarget(null);
+                      }}
+                      className="px-4 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-600 text-xs font-semibold cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-6">
@@ -1882,8 +2703,12 @@ const Sales = () => {
                           <p className="font-bold text-slate-800 mt-0.5">{cust.phone || 'N/A'}</p>
                         </div>
                         <div>
-                          <p className="text-slate-400 font-semibold text-[10px] uppercase">Payment Type</p>
+                          <p className="text-slate-400 font-semibold text-[10px] uppercase">Payment Terms</p>
                           <p className="font-bold text-slate-800 mt-0.5">{cust.paymentTerms || 'N/A'}</p>
+                        </div>
+                        <div>
+                          <p className="text-slate-400 font-semibold text-[10px] uppercase">Preferred Payment Method</p>
+                          <p className="font-bold text-slate-800 mt-0.5">{cust.preferredPaymentMethod || 'N/A'}</p>
                         </div>
                         <div>
                           <p className="text-slate-400 font-semibold text-[10px] uppercase">GSTIN</p>

@@ -10,14 +10,9 @@ const ONES = [
 ];
 const TENS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
 
-/**
- * Convert numeric monetary amount to Indian currency words.
- */
-export function priceToWords(price, currency = 'INR') {
-  const unitName = currency === 'USD' ? 'Dollars' : currency === 'EUR' ? 'Euros' : 'Rupees';
-  let num = Math.floor(Number(price) || 0);
-  if (num <= 0) return `Zero ${unitName} only`;
-
+const convertIntToIndianWords = (numVal) => {
+  const num = Math.floor(Number(numVal) || 0);
+  if (num <= 0) return '';
   const numStr = num.toString();
   if (numStr.length > 9) return 'Overflow';
   const n = ('000000000' + numStr).slice(-9).match(/^(\d{2})(\d{2})(\d{2})(\d{1})(\d{2})$/);
@@ -29,75 +24,273 @@ export function priceToWords(price, currency = 'INR') {
   str += Number(n[3]) !== 0 ? (ONES[Number(n[3])] || `${TENS[n[3][0]]} ${ONES[n[3][1]]}`) + 'Thousand ' : '';
   str += Number(n[4]) !== 0 ? (ONES[Number(n[4])] || `${TENS[n[4][0]]} ${ONES[n[4][1]]}`) + 'Hundred ' : '';
   str += Number(n[5]) !== 0
-    ? `${str !== '' ? 'and ' : ''}${ONES[Number(n[5])] || `${TENS[n[5][0]]} ${ONES[n[5][1]]}`}${unitName} `
-    : `${unitName} `;
-  return `${str.trim()} only`;
+    ? `${str !== '' ? 'and ' : ''}${ONES[Number(n[5])] || `${TENS[n[5][0]]} ${ONES[n[5][1]]}`}`
+    : '';
+  return str.trim();
+};
+
+/**
+ * Convert numeric monetary amount to Indian currency words.
+ * Pass { includePaise: true } to include fractional paise/cents (opt-in so existing callers remain unchanged).
+ */
+export function priceToWords(price, currency = 'INR', options = {}) {
+  const unitName = currency === 'USD' ? 'Dollars' : currency === 'EUR' ? 'Euros' : 'Rupees';
+  const includePaise = Boolean(options && options.includePaise);
+
+  if (!includePaise) {
+    let num = Math.floor(Number(price) || 0);
+    if (num <= 0) return `Zero ${unitName} only`;
+
+    const numStr = num.toString();
+    if (numStr.length > 9) return 'Overflow';
+    const n = ('000000000' + numStr).slice(-9).match(/^(\d{2})(\d{2})(\d{2})(\d{1})(\d{2})$/);
+    if (!n) return '';
+
+    let str = '';
+    str += Number(n[1]) !== 0 ? (ONES[Number(n[1])] || `${TENS[n[1][0]]} ${ONES[n[1][1]]}`) + 'Crore ' : '';
+    str += Number(n[2]) !== 0 ? (ONES[Number(n[2])] || `${TENS[n[2][0]]} ${ONES[n[2][1]]}`) + 'Lakh ' : '';
+    str += Number(n[3]) !== 0 ? (ONES[Number(n[3])] || `${TENS[n[3][0]]} ${ONES[n[3][1]]}`) + 'Thousand ' : '';
+    str += Number(n[4]) !== 0 ? (ONES[Number(n[4])] || `${TENS[n[4][0]]} ${ONES[n[4][1]]}`) + 'Hundred ' : '';
+    str += Number(n[5]) !== 0
+      ? `${str !== '' ? 'and ' : ''}${ONES[Number(n[5])] || `${TENS[n[5][0]]} ${ONES[n[5][1]]}`}${unitName} `
+      : `${unitName} `;
+    return `${str.trim()} only`;
+  }
+
+  const subUnitName = currency === 'INR' ? 'Paise' : 'Cents';
+  const numericVal = Number(price);
+  if (!Number.isFinite(numericVal) || numericVal <= 0) {
+    return `Zero ${unitName} only`;
+  }
+
+  const totalPaise = Math.round((numericVal + Number.EPSILON) * 100);
+  if (totalPaise <= 0) return `Zero ${unitName} only`;
+
+  const whole = Math.floor(totalPaise / 100);
+  const paise = totalPaise % 100;
+
+  if (whole > 999999999) return 'Overflow';
+
+  const wholeWords = whole > 0 ? convertIntToIndianWords(whole) : '';
+  const paiseWords = paise > 0 ? convertIntToIndianWords(paise) : '';
+
+  if (whole > 0 && paise > 0) {
+    return `${wholeWords} ${unitName} and ${paiseWords} ${subUnitName} only`;
+  }
+  if (whole > 0) {
+    return `${wholeWords} ${unitName} only`;
+  }
+  return `${paiseWords} ${subUnitName} only`;
 }
+
+const round2 = (val) => Math.round((Number(val) + Number.EPSILON) * 100) / 100;
+
+const parseStrictNumber = (raw, label, { allowEmpty = false, defaultValue = 0 } = {}) => {
+  if (raw === undefined || raw === null || raw === '') {
+    if (allowEmpty) return defaultValue;
+    const err = new Error(`${label} must be a valid number.`);
+    err.statusCode = 400;
+    throw err;
+  }
+  const num = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(num)) {
+    const err = new Error(`${label} must be a valid finite number.`);
+    err.statusCode = 400;
+    throw err;
+  }
+  return num;
+};
 
 /**
  * Compute authoritative Sales Invoice totals from items, discount, and payment.
+ * Pass validate=true on create/update; validate=false on read-only enrichment of historical docs.
  */
 export function computeSaleInvoiceTotals({
   items = [],
   discountAmount = 0,
   amountPaid = 0,
   paymentStatus,
+  validate = false,
 } = {}) {
-  let calculatedTax = 0;
-  let netTotal = 0;
-  let totalQuantity = 0;
+  if (validate && (!Array.isArray(items) || items.length === 0)) {
+    const err = new Error('Invoice must contain at least one item.');
+    err.statusCode = 400;
+    throw err;
+  }
 
-  const normalizedItems = (items || []).map((item) => {
-    const qty = Number(item.quantity ?? 1);
-    const price = Number(item.price ?? item.unitPrice ?? 0);
-    const itemDiscount = Number(item.discount || 0);
-    const taxRate = item.taxRate !== undefined && item.taxRate !== null && item.taxRate !== ''
-      ? Number(item.taxRate)
-      : 18;
+  const baseItems = (items || []).map((item, idx) => {
+    const rowLabel = `Item #${idx + 1}`;
+    const name = typeof (item.name || item.description) === 'string'
+      ? (item.name || item.description).trim()
+      : '';
+    if (validate && !name) {
+      const err = new Error(`${rowLabel}: Item name is required.`);
+      err.statusCode = 400;
+      throw err;
+    }
 
-    const itemSubtotal = (qty * price) - itemDiscount;
-    const itemTax = itemSubtotal * (taxRate / 100);
-    const itemTotal = itemSubtotal + itemTax;
+    const qty = validate
+      ? parseStrictNumber(item.quantity, `${rowLabel}: Quantity`)
+      : Number(item.quantity ?? 1);
+    if (validate && qty <= 0) {
+      const err = new Error(`${rowLabel}: Quantity must be greater than zero.`);
+      err.statusCode = 400;
+      throw err;
+    }
 
-    netTotal += itemSubtotal;
-    calculatedTax += itemTax;
-    totalQuantity += qty;
+    const priceRaw = item.price !== undefined ? item.price : item.unitPrice;
+    const price = validate
+      ? parseStrictNumber(priceRaw, `${rowLabel}: Unit price`)
+      : Number(priceRaw ?? 0);
+    if (validate && price < 0) {
+      const err = new Error(`${rowLabel}: Unit price cannot be negative.`);
+      err.statusCode = 400;
+      throw err;
+    }
 
+    const itemDiscount = validate
+      ? parseStrictNumber(item.discount, `${rowLabel}: Discount`, { allowEmpty: true, defaultValue: 0 })
+      : Number(item.discount || 0);
+    const lineGross = round2(qty * price);
+    if (validate && (itemDiscount < 0 || itemDiscount > lineGross)) {
+      const err = new Error(`${rowLabel}: Discount must be between 0 and line amount (${lineGross.toFixed(2)}).`);
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const rawTax = item.taxRate;
+    const taxRate = validate
+      ? parseStrictNumber(rawTax, `${rowLabel}: Tax rate`, { allowEmpty: true, defaultValue: 18 })
+      : (rawTax !== undefined && rawTax !== null && rawTax !== '' ? Number(rawTax) : 18);
+    if (validate && (taxRate < 0 || taxRate > 100)) {
+      const err = new Error(`${rowLabel}: Tax rate must be between 0 and 100.`);
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const itemSubtotal = round2(lineGross - itemDiscount);
     return {
-      name: item.name || item.description || 'Line Item',
+      name: name || 'Line Item',
+      unit: typeof item.unit === 'string' ? item.unit.trim() : '',
+      hsnCode: typeof item.hsnCode === 'string' ? item.hsnCode.trim().toUpperCase() : '',
       qty,
       price,
-      discount: itemDiscount,
+      discount: round2(itemDiscount),
       taxRate,
-      subtotal: itemSubtotal,
+      itemSubtotal,
+    };
+  });
+
+  const grossItemsNet = round2(baseItems.reduce((sum, i) => sum + i.itemSubtotal, 0));
+
+  const invoiceDiscount = round2(
+    validate
+      ? parseStrictNumber(discountAmount, 'Invoice discount', { allowEmpty: true, defaultValue: 0 })
+      : Number(discountAmount || 0)
+  );
+  if (validate && (invoiceDiscount < 0 || invoiceDiscount > grossItemsNet)) {
+    const err = new Error(`Invoice discount must be between 0 and subtotal (${grossItemsNet.toFixed(2)}).`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Allocate invoice-level discount proportionally across item net subtotals before tax
+  let remainingDiscount = invoiceDiscount;
+  let calculatedTax = 0;
+  let totalQuantity = 0;
+
+  const normalizedItems = baseItems.map((item, idx) => {
+    let allocatedDiscount = 0;
+    if (invoiceDiscount > 0 && grossItemsNet > 0) {
+      if (idx === baseItems.length - 1) {
+        allocatedDiscount = round2(remainingDiscount);
+      } else {
+        allocatedDiscount = round2((item.itemSubtotal / grossItemsNet) * invoiceDiscount);
+        if (allocatedDiscount > remainingDiscount) allocatedDiscount = round2(remainingDiscount);
+      }
+      remainingDiscount = round2(remainingDiscount - allocatedDiscount);
+    }
+
+    const taxableSubtotal = round2(Math.max(0, item.itemSubtotal - allocatedDiscount));
+    const itemTax = round2(taxableSubtotal * (item.taxRate / 100));
+    const itemTotal = round2(taxableSubtotal + itemTax);
+
+    calculatedTax = round2(calculatedTax + itemTax);
+    totalQuantity = round2(totalQuantity + item.qty);
+
+    return {
+      name: item.name,
+      unit: item.unit,
+      hsnCode: item.hsnCode,
+      qty: item.qty,
+      price: item.price,
+      discount: item.discount,
+      taxRate: item.taxRate,
+      subtotal: item.itemSubtotal,
+      taxableAmount: taxableSubtotal,
       taxAmount: itemTax,
       total: itemTotal,
     };
   });
 
-  const calculatedDiscount = Number(discountAmount || 0);
-  const totalAmount = netTotal + calculatedTax;
-  const paidAmount = Number(amountPaid || 0);
-  const amountDue = totalAmount - paidAmount;
+  const baseAmount = round2(grossItemsNet - invoiceDiscount);
+  const taxAmount = round2(calculatedTax);
+  const cgstAmount = round2(taxAmount / 2);
+  const sgstAmount = round2(taxAmount - cgstAmount);
+  const totalAmount = round2(baseAmount + taxAmount);
 
-  let resolvedStatus = paymentStatus;
-  if (!resolvedStatus) {
-    if (paidAmount >= totalAmount) {
-      resolvedStatus = 'Paid';
-    } else if (paidAmount > 0) {
-      resolvedStatus = 'Partial';
-    } else {
-      resolvedStatus = 'Pending';
+  const paidAmount = round2(
+    validate
+      ? parseStrictNumber(amountPaid, 'Amount paid', { allowEmpty: true, defaultValue: 0 })
+      : Number(amountPaid || 0)
+  );
+  if (validate && paidAmount < 0) {
+    const err = new Error('Amount paid cannot be negative.');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (validate && paidAmount > totalAmount) {
+    const err = new Error(`Amount paid (${paidAmount.toFixed(2)}) cannot exceed invoice total (${totalAmount.toFixed(2)}).`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const amountDue = round2(Math.max(0, totalAmount - paidAmount));
+
+  let derivedStatus;
+  if (amountDue <= 0) {
+    derivedStatus = 'Paid';
+  } else if (paidAmount > 0) {
+    derivedStatus = 'Partial';
+  } else {
+    derivedStatus = 'Pending';
+  }
+
+  if (validate && paymentStatus !== undefined && paymentStatus !== null && paymentStatus !== '') {
+    if (!['Paid', 'Pending', 'Partial'].includes(paymentStatus)) {
+      const err = new Error('Invalid payment status. Allowed values: Paid, Pending, Partial.');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (paymentStatus !== derivedStatus) {
+      const err = new Error(
+        `Payment status "${paymentStatus}" contradicts payment amounts (expected "${derivedStatus}" for paid ${paidAmount.toFixed(2)} of total ${totalAmount.toFixed(2)}).`
+      );
+      err.statusCode = 400;
+      throw err;
     }
   }
 
+  const resolvedStatus = validate ? derivedStatus : (paymentStatus || derivedStatus);
+
   return {
     items: normalizedItems,
-    baseAmount: netTotal,
-    taxAmount: calculatedTax,
-    cgstAmount: calculatedTax / 2,
-    sgstAmount: calculatedTax / 2,
-    discountAmount: calculatedDiscount,
+    grossAmount: grossItemsNet,
+    baseAmount,
+    taxAmount,
+    cgstAmount,
+    sgstAmount,
+    discountAmount: invoiceDiscount,
     totalAmount,
     totalQuantity,
     amountPaid: paidAmount,
@@ -109,6 +302,7 @@ export function computeSaleInvoiceTotals({
 
 /**
  * Attach computed invoice summary fields to a persisted SaleInvoice document.
+ * Preserves persisted historical totals without overwriting them.
  */
 export function enrichSaleInvoice(invoiceDoc) {
   const plain = typeof invoiceDoc.toObject === 'function' ? invoiceDoc.toObject() : { ...invoiceDoc };
@@ -117,25 +311,28 @@ export function enrichSaleInvoice(invoiceDoc) {
     discountAmount: plain.discountAmount || 0,
     amountPaid: plain.amountPaid || 0,
     paymentStatus: plain.paymentStatus,
+    validate: false,
   });
 
-  const totalAmountVal = Number(plain.totalAmount ?? plain.total ?? computed.totalAmount) || 0;
+  const totalAmountVal = round2(Number(plain.totalAmount ?? plain.total ?? computed.totalAmount) || 0);
   const taxAmountVal = plain.taxAmount !== undefined && plain.taxAmount !== null
-    ? Number(plain.taxAmount)
+    ? round2(Number(plain.taxAmount))
     : computed.taxAmount;
-  const baseAmountVal = totalAmountVal - taxAmountVal;
-  const amountPaidVal = Number(plain.amountPaid || 0);
+  const baseAmountVal = round2(totalAmountVal - taxAmountVal);
+  const amountPaidVal = round2(Number(plain.amountPaid || 0));
   const amountDueVal = plain.amountDue !== undefined && plain.amountDue !== null
-    ? Number(plain.amountDue)
-    : totalAmountVal - amountPaidVal;
+    ? round2(Number(plain.amountDue))
+    : round2(totalAmountVal - amountPaidVal);
+  const cgstAmountVal = round2(taxAmountVal / 2);
+  const sgstAmountVal = round2(taxAmountVal - cgstAmountVal);
 
   plain.baseAmount = baseAmountVal;
   plain.summary = {
     items: computed.items,
     baseAmount: baseAmountVal,
     taxAmount: taxAmountVal,
-    cgstAmount: taxAmountVal / 2,
-    sgstAmount: taxAmountVal / 2,
+    cgstAmount: cgstAmountVal,
+    sgstAmount: sgstAmountVal,
     totalAmount: totalAmountVal,
     totalQuantity: computed.totalQuantity,
     amountPaid: amountPaidVal,
@@ -144,6 +341,102 @@ export function enrichSaleInvoice(invoiceDoc) {
   };
 
   return plain;
+}
+
+/**
+ * Group persisted invoice line items by (HSN/SAC code, taxRate) for GST Tax Summary rendering.
+ * Never mutates the input invoice; preserves stored totals when discount was metadata-only.
+ */
+export function buildInvoiceGstSummaryRows({
+  items = [],
+  defaultHsnCode = '',
+  discountAmount = 0,
+  baseAmount = 0,
+  taxAmount = 0,
+} = {}) {
+  const fallbackHsn = typeof defaultHsnCode === 'string' && defaultHsnCode.trim()
+    ? defaultHsnCode.trim().toUpperCase()
+    : 'N/A';
+
+  if (!Array.isArray(items) || items.length === 0) {
+    const cgst = round2(taxAmount / 2);
+    const sgst = round2(taxAmount - cgst);
+    const effRate = baseAmount > 0 ? round2((taxAmount / baseAmount) * 100) : 0;
+    return [
+      {
+        hsnCode: fallbackHsn,
+        taxRate: effRate,
+        halfRate: round2(effRate / 2),
+        taxableAmount: round2(baseAmount),
+        cgst,
+        sgst,
+        totalTax: round2(taxAmount),
+      },
+    ];
+  }
+
+  const itemBases = items.map((item) => {
+    const qty = Number(item.quantity ?? item.qty ?? 1);
+    const unitPrice = Number(item.unitPrice ?? item.price ?? 0);
+    const itemDisc = Number(item.discount || 0);
+    return item.subtotal !== undefined ? round2(item.subtotal) : round2(qty * unitPrice - itemDisc);
+  });
+  const itemsNetSum = round2(itemBases.reduce((s, b) => s + b, 0));
+  const discVal = round2(Number(discountAmount || 0));
+  const discountDeductedFromBase = discVal > 0 && Math.abs((itemsNetSum - discVal) - baseAmount) < 0.05;
+
+  let remainingDisc = discountDeductedFromBase ? discVal : 0;
+  const groups = new Map();
+
+  items.forEach((item, idx) => {
+    const rawHsn = typeof item.hsnCode === 'string' ? item.hsnCode.trim().toUpperCase() : '';
+    const hsnCode = rawHsn || fallbackHsn;
+    const itemBase = itemBases[idx];
+
+    let allocatedDisc = 0;
+    if (discountDeductedFromBase && itemsNetSum > 0) {
+      if (idx === items.length - 1) {
+        allocatedDisc = round2(remainingDisc);
+      } else {
+        allocatedDisc = round2((itemBase / itemsNetSum) * discVal);
+        if (allocatedDisc > remainingDisc) allocatedDisc = round2(remainingDisc);
+      }
+      remainingDisc = round2(remainingDisc - allocatedDisc);
+    }
+
+    const taxableAmount = round2(Math.max(0, itemBase - allocatedDisc));
+    const hasExplicitRate = item.taxRate !== undefined && item.taxRate !== null && item.taxRate !== '';
+    const taxRate = hasExplicitRate
+      ? Number(item.taxRate)
+      : (baseAmount > 0 && taxAmount > 0 ? round2((taxAmount / baseAmount) * 100) : 0);
+    const itemTax = round2(taxableAmount * (taxRate / 100));
+
+    const key = `${hsnCode}__${taxRate}`;
+    const existing = groups.get(key) || {
+      hsnCode,
+      taxRate,
+      halfRate: round2(taxRate / 2),
+      taxableAmount: 0,
+      totalTax: 0,
+    };
+    existing.taxableAmount = round2(existing.taxableAmount + taxableAmount);
+    existing.totalTax = round2(existing.totalTax + itemTax);
+    groups.set(key, existing);
+  });
+
+  return [...groups.values()].map((g) => {
+    const cgst = round2(g.totalTax / 2);
+    const sgst = round2(g.totalTax - cgst);
+    return {
+      hsnCode: g.hsnCode,
+      taxRate: g.taxRate,
+      halfRate: g.halfRate,
+      taxableAmount: g.taxableAmount,
+      cgst,
+      sgst,
+      totalTax: g.totalTax,
+    };
+  });
 }
 
 /**
@@ -258,67 +551,318 @@ export function computePurchaseEntryTotals({
   };
 }
 
+const QUOTATION_HSN_SAC_REGEX = /^\d{4,8}$/;
+const QUOTATION_MAX_UNIT_LENGTH = 30;
+
 /**
- * Compute Quotation line items, GST, and grand total.
+ * Compute Quotation line items, pre-GST document discount allocation, GST, and grand total.
+ * Pass validate=true on create/update/preview; validate=false only for read-only historical helpers.
  */
 export function computeQuotationTotals({
   items = [],
   taxRate = 18,
   discountAmount = 0,
   isInterState = false,
+  validate = false,
 } = {}) {
-  const ratePct = Number(taxRate);
-  const safeTaxRate = Number.isFinite(ratePct) ? ratePct : 18;
+  if (validate && typeof isInterState !== 'boolean') {
+    const err = new Error('isInterState must be a boolean.');
+    err.statusCode = 400;
+    throw err;
+  }
+  const interStateFlag = Boolean(isInterState);
 
-  let subtotal = 0;
-  let gstTotal = 0;
+  if (validate && (!Array.isArray(items) || items.length === 0)) {
+    const err = new Error('Quotation must contain at least one item.');
+    err.statusCode = 400;
+    throw err;
+  }
 
-  const computedItems = (items || []).map((item) => {
-    const qty = Number(item.quantity || 1);
-    const rate = Number(item.rate || 0);
-    const itemDiscount = Number(item.discount || 0);
-    const itemTaxRate = item.taxRate !== undefined && item.taxRate !== null && item.taxRate !== ''
-      ? Number(item.taxRate)
+  let safeTaxRate = 18;
+  if (taxRate !== undefined && taxRate !== null && taxRate !== '') {
+    const parsedTopRate = validate
+      ? parseStrictNumber(taxRate, 'Tax rate')
+      : Number(taxRate);
+    if (validate && (parsedTopRate < 0 || parsedTopRate > 100)) {
+      const err = new Error('Tax rate must be between 0 and 100.');
+      err.statusCode = 400;
+      throw err;
+    }
+    safeTaxRate = Number.isFinite(parsedTopRate) ? parsedTopRate : 18;
+  }
+
+  const baseItems = (Array.isArray(items) ? items : []).map((item, idx) => {
+    const rowLabel = `Item #${idx + 1}`;
+    const rawService = item?.service ?? (validate ? '' : item?.name);
+    const service = typeof rawService === 'string' ? rawService.trim() : '';
+    if (validate && !service) {
+      const err = new Error(`${rowLabel}: Service name is required.`);
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const qty = validate
+      ? parseStrictNumber(item?.quantity, `${rowLabel}: Quantity`)
+      : Number(item?.quantity ?? 1);
+    if (validate && qty <= 0) {
+      const err = new Error(`${rowLabel}: Quantity must be greater than zero.`);
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const rawRate = item?.rate !== undefined ? item.rate : (validate ? undefined : item?.price);
+    const rate = validate
+      ? parseStrictNumber(rawRate, `${rowLabel}: Rate`)
+      : Number(rawRate ?? 0);
+    if (validate && rate < 0) {
+      const err = new Error(`${rowLabel}: Rate cannot be negative.`);
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const lineGross = round2(qty * rate);
+    const itemDiscount = round2(
+      validate
+        ? parseStrictNumber(item?.discount, `${rowLabel}: Discount`, { allowEmpty: true, defaultValue: 0 })
+        : Number(item?.discount || 0)
+    );
+    if (validate && (itemDiscount < 0 || itemDiscount > lineGross)) {
+      const err = new Error(`${rowLabel}: Discount must be between 0 and line amount (${lineGross.toFixed(2)}).`);
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const rawItemTax = item?.taxRate;
+    const hasExplicitItemTax =
+      rawItemTax !== undefined &&
+      rawItemTax !== null &&
+      !(typeof rawItemTax === 'string' && rawItemTax.trim() === '');
+    const itemTaxRate = hasExplicitItemTax
+      ? (validate ? parseStrictNumber(rawItemTax, `${rowLabel}: Tax rate`) : Number(rawItemTax))
       : safeTaxRate;
+    if (validate && (itemTaxRate < 0 || itemTaxRate > 100)) {
+      const err = new Error(`${rowLabel}: Tax rate must be between 0 and 100.`);
+      err.statusCode = 400;
+      throw err;
+    }
 
-    const itemSubtotal = Math.max(0, qty * rate - itemDiscount);
-    const itemGst = itemSubtotal * (itemTaxRate / 100);
-    subtotal += itemSubtotal;
-    gstTotal += itemGst;
+    let hsnCode = '';
+    if (item?.hsnCode !== undefined && item?.hsnCode !== null && item?.hsnCode !== '') {
+      if (validate && typeof item.hsnCode !== 'string') {
+        const err = new Error(`${rowLabel}: HSN/SAC code must be a string.`);
+        err.statusCode = 400;
+        throw err;
+      }
+      hsnCode = String(item.hsnCode).trim().toUpperCase();
+      if (validate && hsnCode && !QUOTATION_HSN_SAC_REGEX.test(hsnCode)) {
+        const err = new Error(`${rowLabel}: Invalid HSN/SAC code. Expected 4 to 8 numeric digits.`);
+        err.statusCode = 400;
+        throw err;
+      }
+    }
+
+    let unit = 'Pcs';
+    if (item?.unit !== undefined && item?.unit !== null && item?.unit !== '') {
+      if (validate && typeof item.unit !== 'string') {
+        const err = new Error(`${rowLabel}: Unit must be a string.`);
+        err.statusCode = 400;
+        throw err;
+      }
+      const trimmedUnit = String(item.unit).trim();
+      if (validate && trimmedUnit.length > QUOTATION_MAX_UNIT_LENGTH) {
+        const err = new Error(`${rowLabel}: Unit cannot exceed ${QUOTATION_MAX_UNIT_LENGTH} characters.`);
+        err.statusCode = 400;
+        throw err;
+      }
+      unit = trimmedUnit || 'Pcs';
+    }
+
+    const description = typeof item?.description === 'string' ? item.description.trim() : '';
+    const itemSubtotal = round2(Math.max(0, lineGross - itemDiscount));
+
     return {
-      ...(item.productRef ? { productRef: item.productRef } : {}),
-      service: item.service || '',
-      ...(item.description ? { description: item.description } : {}),
-      ...(item.hsnCode ? { hsnCode: item.hsnCode } : {}),
+      ...(item?.productRef ? { productRef: item.productRef } : {}),
+      service,
+      description,
+      hsnCode,
       quantity: qty,
-      ...(item.unit ? { unit: item.unit } : {}),
-      rate,
+      unit,
+      rate: round2(rate),
       discount: itemDiscount,
       taxRate: itemTaxRate,
       itemSubtotal,
-      itemGst,
-      itemTotal: itemSubtotal + itemGst,
     };
   });
 
-  const docDiscount = Number(discountAmount || 0);
-  const grandTotal = Math.max(0, subtotal - docDiscount + gstTotal);
-  const cgstAmount = isInterState ? 0 : gstTotal / 2;
-  const sgstAmount = isInterState ? 0 : gstTotal / 2;
-  const igstAmount = isInterState ? gstTotal : 0;
+  const subtotal = round2(baseItems.reduce((sum, item) => sum + item.itemSubtotal, 0));
+
+  const docDiscount = round2(
+    validate
+      ? parseStrictNumber(discountAmount, 'Document discount', { allowEmpty: true, defaultValue: 0 })
+      : Number(discountAmount || 0)
+  );
+  if (validate && (docDiscount < 0 || docDiscount > subtotal)) {
+    const err = new Error(`Document discount must be between 0 and subtotal (${subtotal.toFixed(2)}).`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let lastPositiveIdx = -1;
+  for (let i = baseItems.length - 1; i >= 0; i--) {
+    if (baseItems[i].itemSubtotal > 0) {
+      lastPositiveIdx = i;
+      break;
+    }
+  }
+
+  let remainingDiscount = docDiscount;
+  let gstTotal = 0;
+
+  const computedItems = baseItems.map((item, idx) => {
+    let allocatedDiscount = 0;
+    if (docDiscount > 0 && subtotal > 0 && item.itemSubtotal > 0) {
+      if (idx === lastPositiveIdx) {
+        allocatedDiscount = round2(Math.min(remainingDiscount, item.itemSubtotal));
+      } else {
+        allocatedDiscount = round2((item.itemSubtotal / subtotal) * docDiscount);
+        if (allocatedDiscount > remainingDiscount) allocatedDiscount = round2(remainingDiscount);
+        if (allocatedDiscount > item.itemSubtotal) allocatedDiscount = round2(item.itemSubtotal);
+      }
+      remainingDiscount = round2(remainingDiscount - allocatedDiscount);
+    }
+
+    const itemTaxableAmount = round2(Math.max(0, item.itemSubtotal - allocatedDiscount));
+    const itemGst = round2(itemTaxableAmount * (item.taxRate / 100));
+    const itemTotal = round2(itemTaxableAmount + itemGst);
+
+    gstTotal = round2(gstTotal + itemGst);
+
+    return {
+      ...(item.productRef ? { productRef: item.productRef } : {}),
+      service: item.service,
+      ...(item.description ? { description: item.description } : {}),
+      ...(item.hsnCode ? { hsnCode: item.hsnCode } : {}),
+      quantity: item.quantity,
+      unit: item.unit,
+      rate: item.rate,
+      discount: item.discount,
+      taxRate: item.taxRate,
+      itemSubtotal: item.itemSubtotal,
+      allocatedDiscount,
+      taxableAmount: itemTaxableAmount,
+      itemGst,
+      itemTotal,
+    };
+  });
+
+  const taxableAmount = round2(Math.max(0, subtotal - docDiscount));
+  const roundedGstTotal = round2(gstTotal);
+  const grandTotal = round2(taxableAmount + roundedGstTotal);
+
+  const cgstAmount = interStateFlag ? 0 : round2(roundedGstTotal / 2);
+  const sgstAmount = interStateFlag ? 0 : round2(roundedGstTotal - cgstAmount);
+  const igstAmount = interStateFlag ? roundedGstTotal : 0;
+
+  const uniqueTaxRates = new Set(computedItems.map((item) => item.taxRate));
+  const resolvedTaxRate = uniqueTaxRates.size === 1 ? [...uniqueTaxRates][0] : null;
 
   return {
     items: computedItems,
     subtotal,
     amount: subtotal,
     discountAmount: docDiscount,
-    gstTotal,
+    taxableAmount,
+    gstTotal: roundedGstTotal,
     cgstAmount,
     sgstAmount,
     igstAmount,
     grandTotal,
-    taxRate: safeTaxRate,
-    amountInWords: priceToWords(grandTotal),
+    taxRate: resolvedTaxRate,
+    isInterState: interStateFlag,
+    amountInWords: priceToWords(grandTotal, 'INR', { includePaise: true }),
+  };
+}
+
+/**
+ * Read-only normalizer for Quotation documents (including legacy Atlas docs).
+ * Never mutates the source object and never recalculates or fabricates historical GST/totals.
+ */
+export function normalizeQuotationForResponse(rawDoc) {
+  if (!rawDoc) return rawDoc;
+  const raw = typeof rawDoc.toObject === 'function'
+    ? rawDoc.toObject({ getters: false, virtuals: false })
+    : { ...rawDoc };
+
+  const hasCompanyId = Boolean(raw.companyId);
+  const hasGrandTotal = raw.grandTotal !== undefined && raw.grandTotal !== null;
+  const hasGstTotal = raw.gstTotal !== undefined && raw.gstTotal !== null;
+  const isLegacy = !hasCompanyId || !hasGrandTotal || !hasGstTotal;
+
+  const rawSubtotal = raw.subtotal !== undefined && raw.subtotal !== null ? Number(raw.subtotal) : NaN;
+  const fallbackSubtotal = raw.amount !== undefined && raw.amount !== null
+    ? Number(raw.amount)
+    : (raw.totalAmount !== undefined && raw.totalAmount !== null ? Number(raw.totalAmount) : 0);
+  const resolvedSubtotal =
+    isLegacy && (!Number.isFinite(rawSubtotal) || rawSubtotal === 0) && fallbackSubtotal > 0
+      ? fallbackSubtotal
+      : (Number.isFinite(rawSubtotal) ? rawSubtotal : fallbackSubtotal);
+
+  const resolvedGstTotal = hasGstTotal
+    ? Number(raw.gstTotal)
+    : (raw.taxAmount !== undefined && raw.taxAmount !== null ? Number(raw.taxAmount) : 0);
+
+  const resolvedGrandTotal = hasGrandTotal
+    ? Number(raw.grandTotal)
+    : (raw.totalAmount !== undefined && raw.totalAmount !== null
+        ? Number(raw.totalAmount)
+        : (raw.amount !== undefined && raw.amount !== null ? Number(raw.amount) : 0));
+
+  const discountVal = raw.discountAmount !== undefined && raw.discountAmount !== null
+    ? Number(raw.discountAmount)
+    : 0;
+
+  const resolvedTaxableAmount = raw.taxableAmount !== undefined && raw.taxableAmount !== null
+    ? Number(raw.taxableAmount)
+    : Math.max(0, round2(resolvedSubtotal - discountVal));
+
+  const normalizedItems = Array.isArray(raw.items)
+    ? raw.items.map((item) => {
+        const plainItem = typeof item?.toObject === 'function'
+          ? item.toObject({ getters: false, virtuals: false })
+          : { ...item };
+        const qty = plainItem.quantity !== undefined && plainItem.quantity !== null ? Number(plainItem.quantity) : 1;
+        const rate = plainItem.rate !== undefined && plainItem.rate !== null
+          ? Number(plainItem.rate)
+          : (plainItem.price !== undefined && plainItem.price !== null ? Number(plainItem.price) : 0);
+        const itemDiscount = plainItem.discount !== undefined && plainItem.discount !== null ? Number(plainItem.discount) : 0;
+        const itemSubtotal = plainItem.itemSubtotal !== undefined && plainItem.itemSubtotal !== null
+          ? Number(plainItem.itemSubtotal)
+          : (plainItem.amount !== undefined && plainItem.amount !== null
+              ? Number(plainItem.amount)
+              : Math.max(0, round2(qty * rate - itemDiscount)));
+
+        return {
+          ...plainItem,
+          service: plainItem.service || plainItem.name || '',
+          rate,
+          itemSubtotal,
+        };
+      })
+    : [];
+
+  return {
+    ...raw,
+    clientName: raw.clientName || raw.customerName || '',
+    clientEmail: raw.clientEmail || raw.customerEmail || '',
+    clientPhone: raw.clientPhone || raw.customerPhone || '',
+    clientAddress: raw.clientAddress || raw.customerAddress || '',
+    subtotal: resolvedSubtotal,
+    taxableAmount: resolvedTaxableAmount,
+    gstTotal: resolvedGstTotal,
+    grandTotal: resolvedGrandTotal,
+    isInterState: Boolean(raw.isInterState),
+    items: normalizedItems,
+    isLegacy,
   };
 }
 
@@ -1019,6 +1563,8 @@ export function computeCustomerDetailsSummary({
   saleInvoices = [],
   quotations = [],
   companyId = '',
+  allowEmailFallback = false,
+  allowNameFallback = false,
 }) {
   const custEmailLower = (customer?.email || '').trim().toLowerCase();
   const custNameLower = (customer?.name || '').trim().toLowerCase();
@@ -1028,10 +1574,18 @@ export function computeCustomerDetailsSummary({
     .filter((inv) => matchesCompany(inv, companyId))
     .filter((inv) => {
       const invCustId = inv.customer?._id || inv.customer;
-      if (custIdStr && invCustId && String(invCustId) === custIdStr) return true;
+      if (invCustId) {
+        return Boolean(custIdStr && String(invCustId) === custIdStr);
+      }
       const invEmail = (inv.customerEmail || '').trim().toLowerCase();
-      const invName = (inv.customerName || '').trim().toLowerCase();
-      return (custEmailLower && invEmail === custEmailLower) || (custNameLower && invName === custNameLower);
+      if (invEmail) {
+        return Boolean(allowEmailFallback && custEmailLower && invEmail === custEmailLower);
+      }
+      if (allowNameFallback && custNameLower) {
+        const invName = (inv.customerName || '').trim().toLowerCase();
+        return invName === custNameLower;
+      }
+      return false;
     })
     .map(enrichSaleInvoice);
 
@@ -1039,8 +1593,14 @@ export function computeCustomerDetailsSummary({
     .filter((q) => matchesCompany(q, companyId))
     .filter((q) => {
       const qEmail = (q.clientEmail || '').trim().toLowerCase();
-      const qName = (q.clientName || '').trim().toLowerCase();
-      return (custEmailLower && qEmail === custEmailLower) || (custNameLower && qName === custNameLower);
+      if (qEmail) {
+        return Boolean(allowEmailFallback && custEmailLower && qEmail === custEmailLower);
+      }
+      if (allowNameFallback && custNameLower) {
+        const qName = (q.clientName || '').trim().toLowerCase();
+        return qName === custNameLower;
+      }
+      return false;
     })
     .map((q) => (typeof q.toObject === 'function' ? q.toObject() : { ...q }));
 

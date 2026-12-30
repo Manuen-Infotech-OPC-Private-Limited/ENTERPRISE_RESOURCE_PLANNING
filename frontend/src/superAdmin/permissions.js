@@ -23,7 +23,7 @@ export const ACTION_LABELS = {
   edit: 'Edit',
   delete: 'Delete',
   approve: 'Approve',
-  pay: 'Record Pay',
+  pay: 'Record Payment',
 };
 
 export function buildPermissionMatrix(defaultValue = false) {

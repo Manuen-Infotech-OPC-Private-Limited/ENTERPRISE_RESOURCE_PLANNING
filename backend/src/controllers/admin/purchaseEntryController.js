@@ -133,6 +133,9 @@ export const createPurchaseEntry = async (req, res) => {
     if (String(vendorDoc.companyId) !== String(companyId)) {
       return res.status(400).json({ message: 'Selected vendor does not belong to the selected company.' });
     }
+    if (vendorDoc.isActive === false) {
+      return res.status(400).json({ message: 'Selected vendor is inactive and cannot be used for new Purchase Entries.' });
+    }
 
     if (poRef) {
       if (!mongoose.Types.ObjectId.isValid(poRef)) {
@@ -147,6 +150,12 @@ export const createPurchaseEntry = async (req, res) => {
       }
       if (String(poDoc.vendor) !== String(vendorDoc._id)) {
         return res.status(400).json({ message: 'Selected Purchase Order does not belong to the selected vendor.' });
+      }
+      if (poDoc.status === 'Cancelled') {
+        return res.status(400).json({ message: 'Cannot link a Purchase Entry to a Cancelled Purchase Order.' });
+      }
+      if (poDoc.status === 'Completed') {
+        return res.status(400).json({ message: 'Cannot link a Purchase Entry to an already Completed Purchase Order.' });
       }
     }
 
@@ -206,9 +215,12 @@ export const createPurchaseEntry = async (req, res) => {
     // Trigger Double-Entry accounting posting
     await postPurchaseEntry(createdEntry);
 
-    // If there is a linked PO, mark it as Completed
+    // If there is a linked PO, mark it as Completed (unless somehow Cancelled)
     if (poRef) {
-      await PurchaseOrder.findByIdAndUpdate(poRef, { status: 'Completed' });
+      const linkedPo = await PurchaseOrder.findById(poRef).select('status');
+      if (linkedPo && linkedPo.status !== 'Cancelled' && linkedPo.status !== 'Completed') {
+        await PurchaseOrder.findByIdAndUpdate(poRef, { status: 'Completed' });
+      }
     }
 
     res.status(201).json(createdEntry);
@@ -346,6 +358,9 @@ export const updatePurchaseEntry = async (req, res) => {
     if (String(vendorDoc.companyId) !== String(targetCompanyId)) {
       return res.status(400).json({ message: 'Selected vendor does not belong to the purchase entry company.' });
     }
+    if (String(vendor) !== String(entry.vendor) && vendorDoc.isActive === false) {
+      return res.status(400).json({ message: 'Selected vendor is inactive and cannot be assigned to a Purchase Entry.' });
+    }
 
     if (poRef) {
       if (!mongoose.Types.ObjectId.isValid(poRef)) {
@@ -360,6 +375,15 @@ export const updatePurchaseEntry = async (req, res) => {
       }
       if (String(poDoc.vendor) !== String(vendorDoc._id)) {
         return res.status(400).json({ message: 'Selected Purchase Order does not belong to the selected vendor.' });
+      }
+      const isChangingPo = String(poRef) !== String(oldPoRef || '');
+      if (isChangingPo) {
+        if (poDoc.status === 'Cancelled') {
+          return res.status(400).json({ message: 'Cannot link a Purchase Entry to a Cancelled Purchase Order.' });
+        }
+        if (poDoc.status === 'Completed') {
+          return res.status(400).json({ message: 'Cannot link a Purchase Entry to an already Completed Purchase Order.' });
+        }
       }
     }
 
@@ -433,10 +457,22 @@ export const updatePurchaseEntry = async (req, res) => {
     // Update PO statuses if poRef changed
     if (String(oldPoRef || '') !== String(poRef || '')) {
       if (oldPoRef) {
-        await PurchaseOrder.findByIdAndUpdate(oldPoRef, { status: 'Sent' });
+        const otherLinkedEntry = await PurchaseEntry.exists({
+          poRef: oldPoRef,
+          _id: { $ne: updatedEntry._id },
+        });
+        if (!otherLinkedEntry) {
+          const oldPo = await PurchaseOrder.findById(oldPoRef).select('status');
+          if (oldPo && oldPo.status === 'Completed') {
+            await PurchaseOrder.findByIdAndUpdate(oldPoRef, { status: 'Sent' });
+          }
+        }
       }
       if (poRef) {
-        await PurchaseOrder.findByIdAndUpdate(poRef, { status: 'Completed' });
+        const newPo = await PurchaseOrder.findById(poRef).select('status');
+        if (newPo && newPo.status !== 'Cancelled' && newPo.status !== 'Completed') {
+          await PurchaseOrder.findByIdAndUpdate(poRef, { status: 'Completed' });
+        }
       }
     }
 
@@ -463,7 +499,16 @@ export const deletePurchaseEntry = async (req, res) => {
     await reversePurchaseEntry(entry);
 
     if (entry.poRef) {
-      await PurchaseOrder.findByIdAndUpdate(entry.poRef, { status: 'Sent' });
+      const otherLinkedEntry = await PurchaseEntry.exists({
+        poRef: entry.poRef,
+        _id: { $ne: entry._id },
+      });
+      if (!otherLinkedEntry) {
+        const linkedPo = await PurchaseOrder.findById(entry.poRef).select('status');
+        if (linkedPo && linkedPo.status === 'Completed') {
+          await PurchaseOrder.findByIdAndUpdate(entry.poRef, { status: 'Sent' });
+        }
+      }
     }
 
     // 2. Delete the record

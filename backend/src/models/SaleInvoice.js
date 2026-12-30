@@ -35,6 +35,8 @@ const saleInvoiceSchema = new mongoose.Schema(
     items: [
       {
         name: { type: String, required: true },
+        unit: { type: String, trim: true, default: '' },
+        hsnCode: { type: String, trim: true, default: '' },
         quantity: { type: Number, required: true, default: 1 },
         price: { type: Number, required: true },
         discount: { type: Number, default: 0 }, // Flat discount value
@@ -66,6 +68,43 @@ const saleInvoiceSchema = new mongoose.Schema(
       type: Number,
       required: true,
     },
+    payments: {
+      type: [
+        {
+          amount: {
+            type: Number,
+            required: true,
+            min: 0.01,
+          },
+          paymentType: {
+            type: String,
+            enum: [
+              'Cash',
+              'UPI',
+              'Bank Transfer',
+              'Credit Card',
+              'Debit Card',
+              'Cheque',
+              'Other',
+            ],
+            required: true,
+          },
+          paymentDate: {
+            type: Date,
+            default: Date.now,
+          },
+          recordedBy: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'User',
+          },
+          isInitial: {
+            type: Boolean,
+            default: false,
+          },
+        },
+      ],
+      default: [],
+    },
     invoiceDate: {
       type: Date,
       default: Date.now,
@@ -84,6 +123,7 @@ const saleInvoiceSchema = new mongoose.Schema(
     companyId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'CompanySetting',
+      required: true,
     },
   },
   {

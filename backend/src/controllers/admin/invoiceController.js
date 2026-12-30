@@ -35,6 +35,64 @@ const validateCompanyAccess = async (user, companyId) => {
   }
 };
 
+const escapeRegex = (val) => val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const round2 = (val) => Math.round((Number(val) + Number.EPSILON) * 100) / 100;
+
+const PAYMENT_TYPES = [
+  'Cash',
+  'UPI',
+  'Bank Transfer',
+  'Credit Card',
+  'Debit Card',
+  'Cheque',
+  'Other',
+];
+
+const validatePaymentType = (rawType, { required = false } = {}) => {
+  const cleaned = typeof rawType === 'string' ? rawType.trim() : '';
+  if (!cleaned) {
+    if (required) {
+      const err = new Error('Payment type is required.');
+      err.statusCode = 400;
+      throw err;
+    }
+    return '';
+  }
+  if (!PAYMENT_TYPES.includes(cleaned)) {
+    const err = new Error(`Invalid payment type. Allowed values: ${PAYMENT_TYPES.join(', ')}.`);
+    err.statusCode = 400;
+    throw err;
+  }
+  return cleaned;
+};
+
+const generateInvoiceNumber = async (companyId) => {
+  const currentYear = new Date().getFullYear();
+  const companyPrefix = await CompanySetting.getRequiredPrefix(companyId);
+  const prefix = `${companyPrefix}${currentYear}`;
+  const validInvoiceRegex = new RegExp(`^${escapeRegex(prefix)}(\\d+)$`);
+
+  const existingInvoices = await SaleInvoice.find({
+    companyId,
+    invoiceNumber: validInvoiceRegex,
+  }).select('invoiceNumber');
+
+  let maxSerial = 0;
+  for (const inv of existingInvoices) {
+    const match = inv.invoiceNumber?.match(validInvoiceRegex);
+    if (match) {
+      const serialNum = parseInt(match[1], 10);
+      if (!Number.isNaN(serialNum) && serialNum > maxSerial) {
+        maxSerial = serialNum;
+      }
+    }
+  }
+
+  const nextNum = Math.max(existingInvoices.length + 1, maxSerial + 1);
+  const sequentialNum = String(nextNum).padStart(3, '0');
+  return `${prefix}${sequentialNum}`;
+};
+
 // =============================================
 // SALE INVOICE endpoints (used by Sales page)
 // =============================================
@@ -55,6 +113,8 @@ export const createInvoice = asyncHandler(async (req, res) => {
     discountAmount,
     dueDate,
     amountPaid,
+    paymentStatus,
+    paymentType,
     companyId,
   } = req.body;
 
@@ -84,7 +144,7 @@ export const createInvoice = asyncHandler(async (req, res) => {
     res.status(400);
     throw new Error('Customer name and email are required');
   }
-  if (!items || items.length === 0) {
+  if (!Array.isArray(items) || items.length === 0) {
     res.status(400);
     throw new Error('Invoice must contain at least one item');
   }
@@ -93,59 +153,79 @@ export const createInvoice = asyncHandler(async (req, res) => {
     items,
     discountAmount,
     amountPaid,
+    paymentStatus,
+    validate: true,
   });
 
-  // Generate invoice number dynamically from stored company prefix
-  const currentYear = new Date().getFullYear();
-  const companyPrefix = await CompanySetting.getRequiredPrefix(companyId);
+  let initialPayments = [];
+  if (computed.amountPaid > 0) {
+    const resolvedPaymentType = validatePaymentType(paymentType, { required: true });
+    initialPayments = [
+      {
+        amount: computed.amountPaid,
+        paymentType: resolvedPaymentType,
+        paymentDate: new Date(),
+        recordedBy: req.user._id,
+        isInitial: true,
+      },
+    ];
+  } else if (paymentType !== undefined && paymentType !== null && String(paymentType).trim() !== '') {
+    validatePaymentType(paymentType, { required: false });
+  }
 
-  const prefix = `${companyPrefix}${currentYear}`;
-  const count = await SaleInvoice.countDocuments({
-    invoiceNumber: new RegExp(`^${prefix}`),
-  });
-  
-  // Find highest serial number to avoid duplicate generation if previous invoices were deleted
-  let nextNum = count + 1;
-  const lastInvoice = await SaleInvoice.findOne({
-    invoiceNumber: new RegExp(`^${prefix}`),
-  }).sort({ invoiceNumber: -1 });
+  const normalizedItems = computed.items.map((item) => ({
+    name: item.name,
+    unit: item.unit || '',
+    hsnCode: item.hsnCode || '',
+    quantity: item.qty,
+    price: item.price,
+    discount: item.discount,
+    taxRate: item.taxRate,
+  }));
 
-  if (lastInvoice && lastInvoice.invoiceNumber) {
-    const match = lastInvoice.invoiceNumber.match(/\d+$/);
-    if (match) {
-      const lastSerial = parseInt(match[0].slice(-3), 10);
-      if (!isNaN(lastSerial) && lastSerial >= nextNum) {
-        nextNum = lastSerial + 1;
+  const maxRetries = 3;
+  let createdInvoice = null;
+
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    const invoiceNumber = await generateInvoiceNumber(companyId);
+    const invoice = new SaleInvoice({
+      invoiceNumber,
+      ...(customer ? { customer } : {}),
+      customerName,
+      customerCompany,
+      customerPhone,
+      customerEmail,
+      customerAddress,
+      customerGst,
+      items: normalizedItems,
+      taxAmount: computed.taxAmount,
+      discountAmount: computed.discountAmount,
+      totalAmount: computed.totalAmount,
+      paymentStatus: computed.paymentStatus,
+      amountPaid: computed.amountPaid,
+      amountDue: computed.amountDue,
+      payments: initialPayments,
+      dueDate,
+      createdBy: req.user._id,
+      companyId,
+    });
+
+    try {
+      createdInvoice = await invoice.save();
+      break;
+    } catch (saveError) {
+      const isInvDuplicate =
+        saveError?.code === 11000 &&
+        (!saveError.keyPattern || Boolean(saveError.keyPattern.invoiceNumber));
+      if (!isInvDuplicate) {
+        throw saveError;
+      }
+      if (attempt === maxRetries) {
+        res.status(409);
+        throw new Error('Unable to generate a unique invoice number. Please try again.');
       }
     }
   }
-
-  const sequentialNum = String(nextNum).padStart(3, '0');
-  const invoiceNumber = `${prefix}${sequentialNum}`;
-
-
-  const invoice = new SaleInvoice({
-    invoiceNumber,
-    ...(customer ? { customer } : {}),
-    customerName,
-    customerCompany,
-    customerPhone,
-    customerEmail,
-    customerAddress,
-    customerGst,
-    items,
-    taxAmount: computed.taxAmount,
-    discountAmount: computed.discountAmount,
-    totalAmount: computed.totalAmount,
-    paymentStatus: computed.paymentStatus,
-    amountPaid: computed.amountPaid,
-    amountDue: computed.amountDue,
-    dueDate,
-    createdBy: req.user._id,
-    companyId,
-  });
-
-  const createdInvoice = await invoice.save();
 
   res.status(201).json(enrichSaleInvoice(createdInvoice));
 });
@@ -215,7 +295,19 @@ export const updateInvoicePayment = asyncHandler(async (req, res) => {
     res.status(400);
     throw new Error('Invalid invoice ID');
   }
-  const { amountPaid: newPayment } = req.body;
+  const { amountPaid: newPayment, paymentType } = req.body;
+  if (newPayment === undefined || newPayment === null || newPayment === '') {
+    res.status(400);
+    throw new Error('Payment amount is required.');
+  }
+  const parsedPayment = typeof newPayment === 'number' ? newPayment : Number(String(newPayment).trim());
+  if (!Number.isFinite(parsedPayment) || parsedPayment <= 0) {
+    res.status(400);
+    throw new Error('Payment amount must be greater than zero.');
+  }
+  const normalizedPaymentType = validatePaymentType(paymentType, { required: true });
+  const additionalPayment = round2(parsedPayment);
+
   const invoice = await SaleInvoice.findById(req.params.id);
   if (!invoice) {
     res.status(404);
@@ -226,27 +318,70 @@ export const updateInvoicePayment = asyncHandler(async (req, res) => {
     throw new Error('Access denied for this company.');
   }
 
-  const additionalPayment = Number(newPayment);
-  if (isNaN(additionalPayment) || additionalPayment <= 0) {
+  const currentDue = round2(Math.max(0, Number(invoice.totalAmount || 0) - Number(invoice.amountPaid || 0)));
+  if (additionalPayment > currentDue) {
     res.status(400);
-    throw new Error('Invalid payment amount');
+    throw new Error(`Payment amount (${additionalPayment.toFixed(2)}) exceeds outstanding due (${currentDue.toFixed(2)}).`);
   }
 
-  invoice.amountPaid += additionalPayment;
-  if (invoice.amountPaid > invoice.totalAmount) {
-    invoice.amountPaid = invoice.totalAmount;
+  const maxAllowedCurrentPaid = round2(Number(invoice.totalAmount || 0) - additionalPayment);
+
+  // Atomic conditional update prevents concurrent/duplicate overpayment race conditions
+  // and safely treats missing/null legacy amountPaid values as 0
+  const updatedInvoice = await SaleInvoice.findOneAndUpdate(
+    {
+      _id: invoice._id,
+      companyId: invoice.companyId,
+      $or: [
+        { amountPaid: { $lte: maxAllowedCurrentPaid + 0.0001 } },
+        { amountPaid: { $exists: false } },
+        { amountPaid: null },
+      ],
+    },
+    [
+      {
+        $set: {
+          amountPaid: { $round: [{ $add: [{ $ifNull: ['$amountPaid', 0] }, additionalPayment] }, 2] },
+          payments: {
+            $concatArrays: [
+              { $ifNull: ['$payments', []] },
+              [
+                {
+                  amount: additionalPayment,
+                  paymentType: normalizedPaymentType,
+                  paymentDate: new Date(),
+                  recordedBy: req.user._id,
+                  isInitial: false,
+                },
+              ],
+            ],
+          },
+        },
+      },
+      {
+        $set: {
+          amountDue: {
+            $round: [{ $max: [0, { $subtract: ['$totalAmount', '$amountPaid'] }] }, 2],
+          },
+          paymentStatus: {
+            $cond: [
+              { $lte: [{ $subtract: ['$totalAmount', '$amountPaid'] }, 0.005] },
+              'Paid',
+              'Partial',
+            ],
+          },
+        },
+      },
+    ],
+    { new: true, updatePipeline: true }
+  );
+
+  if (!updatedInvoice) {
+    res.status(409);
+    throw new Error('Payment conflicts with a concurrent update or exceeds outstanding balance. Please refresh and try again.');
   }
-  invoice.amountDue = invoice.totalAmount - invoice.amountPaid;
 
-  if (invoice.amountPaid >= invoice.totalAmount) {
-    invoice.paymentStatus = 'Paid';
-  } else if (invoice.amountPaid > 0) {
-    invoice.paymentStatus = 'Partial';
-  }
-
-  const updatedInvoice = await invoice.save();
-
-  res.json(updatedInvoice);
+  res.json(enrichSaleInvoice(updatedInvoice));
 });
 
 // @desc    Delete a Sales Invoice
@@ -291,6 +426,7 @@ export const updateInvoice = asyncHandler(async (req, res) => {
     dueDate,
     amountPaid,
     paymentStatus,
+    paymentType,
     companyId,
   } = req.body;
 
@@ -345,28 +481,134 @@ export const updateInvoice = asyncHandler(async (req, res) => {
   if (customerGst !== undefined) invoice.customerGst = customerGst;
   if (dueDate !== undefined) invoice.dueDate = dueDate;
 
-  if (items !== undefined) {
-    let parsedItems = items;
-    if (typeof items === 'string') {
-      parsedItems = JSON.parse(items);
+  const existingPayments = Array.isArray(invoice.payments) ? invoice.payments : [];
+  const existingAmountPaid = round2(Number(invoice.amountPaid || 0));
+  const hasMultipleOrSubsequentPayments =
+    existingPayments.length > 1 || existingPayments.some((p) => p && p.isInitial === false);
+  const hasSingleInitialPayment =
+    existingPayments.length === 1 && existingPayments[0]?.isInitial === true;
+  const isLegacyPaidWithoutHistory =
+    existingPayments.length === 0 && existingAmountPaid > 0;
+
+  let submittedAmountPaid = amountPaid;
+  const hasAmountPaidInBody = amountPaid !== undefined && amountPaid !== null && amountPaid !== '';
+
+  if (hasMultipleOrSubsequentPayments || isLegacyPaidWithoutHistory) {
+    if (hasAmountPaidInBody) {
+      const parsedPaid =
+        typeof amountPaid === 'number' ? amountPaid : Number(String(amountPaid).trim());
+      if (!Number.isFinite(parsedPaid) || parsedPaid < 0) {
+        res.status(400);
+        throw new Error('Amount paid cannot be negative.');
+      }
+      if (Math.abs(round2(parsedPaid) - existingAmountPaid) > 0.005) {
+        res.status(400);
+        throw new Error(
+          hasMultipleOrSubsequentPayments
+            ? 'Cannot overwrite amount paid when multiple or subsequent payments exist. Use Add Payment to record additional payments.'
+            : 'Cannot modify amount paid on a legacy invoice without recorded payment history. Use Add Payment to record additional payments.'
+        );
+      }
     }
-    invoice.items = parsedItems;
+    submittedAmountPaid = existingAmountPaid;
   }
 
-  // Recalculate totals on backend
-  const computed = computeSaleInvoiceTotals({
-    items: invoice.items,
-    discountAmount: discountAmount !== undefined ? discountAmount : invoice.discountAmount || 0,
-    amountPaid: amountPaid !== undefined ? amountPaid : invoice.amountPaid,
-    paymentStatus,
-  });
+  const financialFieldsProvided = items !== undefined || discountAmount !== undefined;
+  let parsedItems = invoice.items;
+  if (items !== undefined) {
+    parsedItems = typeof items === 'string' ? JSON.parse(items) : items;
+  }
 
-  invoice.taxAmount = computed.taxAmount;
-  invoice.discountAmount = computed.discountAmount;
-  invoice.totalAmount = computed.totalAmount;
-  invoice.amountPaid = computed.amountPaid;
-  invoice.amountDue = computed.amountDue;
-  invoice.paymentStatus = computed.paymentStatus;
+  if (financialFieldsProvided) {
+    // Recalculate totals strictly on backend when items or discount are explicitly edited
+    const computed = computeSaleInvoiceTotals({
+      items: parsedItems,
+      discountAmount: discountAmount !== undefined ? discountAmount : invoice.discountAmount || 0,
+      amountPaid: submittedAmountPaid !== undefined ? submittedAmountPaid : invoice.amountPaid,
+      paymentStatus,
+      validate: true,
+    });
+
+    invoice.items = computed.items.map((item) => ({
+      name: item.name,
+      unit: item.unit || '',
+      hsnCode: item.hsnCode || '',
+      quantity: item.qty,
+      price: item.price,
+      discount: item.discount,
+      taxRate: item.taxRate,
+    }));
+    invoice.taxAmount = computed.taxAmount;
+    invoice.discountAmount = computed.discountAmount;
+    invoice.totalAmount = computed.totalAmount;
+    invoice.amountPaid = computed.amountPaid;
+    invoice.amountDue = computed.amountDue;
+    invoice.paymentStatus = computed.paymentStatus;
+  } else if (submittedAmountPaid !== undefined || paymentStatus !== undefined) {
+    // Preserve historical totalAmount/taxAmount when only payment fields change
+    const totalVal = round2(Number(invoice.totalAmount || 0));
+    const paidRaw = submittedAmountPaid !== undefined ? submittedAmountPaid : invoice.amountPaid;
+    const paidVal = typeof paidRaw === 'number' ? paidRaw : Number(String(paidRaw).trim());
+    if (!Number.isFinite(paidVal) || paidVal < 0) {
+      res.status(400);
+      throw new Error('Amount paid cannot be negative.');
+    }
+    const roundedPaid = round2(paidVal);
+    if (roundedPaid > totalVal) {
+      res.status(400);
+      throw new Error(`Amount paid (${roundedPaid.toFixed(2)}) cannot exceed invoice total (${totalVal.toFixed(2)}).`);
+    }
+    const dueVal = round2(Math.max(0, totalVal - roundedPaid));
+    const derivedStatus = dueVal <= 0 ? 'Paid' : roundedPaid > 0 ? 'Partial' : 'Pending';
+    if (paymentStatus !== undefined && paymentStatus !== null && paymentStatus !== '') {
+      if (!['Paid', 'Pending', 'Partial'].includes(paymentStatus) || paymentStatus !== derivedStatus) {
+        res.status(400);
+        throw new Error(`Payment status "${paymentStatus}" contradicts payment amounts (expected "${derivedStatus}").`);
+      }
+    }
+    invoice.amountPaid = roundedPaid;
+    invoice.amountDue = dueVal;
+    invoice.paymentStatus = derivedStatus;
+  }
+
+  // Synchronize embedded payment history safely without losing historical entries
+  const nextAmountPaid = round2(Number(invoice.amountPaid || 0));
+  if (hasMultipleOrSubsequentPayments) {
+    // Preserve all existing payment entries intact
+  } else if (isLegacyPaidWithoutHistory) {
+    // Never fabricate historical payment entries for legacy paid invoices
+  } else if (hasSingleInitialPayment) {
+    if (nextAmountPaid === 0) {
+      invoice.payments = [];
+    } else {
+      const resolvedPaymentType =
+        paymentType !== undefined
+          ? validatePaymentType(paymentType, { required: true })
+          : existingPayments[0].paymentType;
+      invoice.payments = [
+        {
+          amount: nextAmountPaid,
+          paymentType: resolvedPaymentType,
+          paymentDate: existingPayments[0].paymentDate || new Date(),
+          recordedBy: existingPayments[0].recordedBy || req.user._id,
+          isInitial: true,
+        },
+      ];
+    }
+  } else if (nextAmountPaid > 0) {
+    const resolvedPaymentType = validatePaymentType(paymentType, { required: true });
+    invoice.payments = [
+      {
+        amount: nextAmountPaid,
+        paymentType: resolvedPaymentType,
+        paymentDate: new Date(),
+        recordedBy: req.user._id,
+        isInitial: true,
+      },
+    ];
+  } else if (paymentType !== undefined && paymentType !== null && String(paymentType).trim() !== '') {
+    validatePaymentType(paymentType, { required: false });
+  }
 
   const updatedInvoice = await invoice.save();
 
@@ -437,14 +679,19 @@ async function loadNormalizedInvoice(id, user, requestedCompanyId) {
     const qty = Number(item.quantity ?? 1);
     const price = Number(item.unitPrice ?? item.price ?? 0);
     const discount = Number(item.discount || 0);
+    const taxRate = item.taxRate !== undefined && item.taxRate !== null && item.taxRate !== ''
+      ? Number(item.taxRate)
+      : summaryItems[idx]?.taxRate;
     const subtotal = summaryItems[idx]?.subtotal ?? qty * price - discount;
     const tot = item.total ?? summaryItems[idx]?.total ?? qty * price;
     return {
       description: item.description || item.name || 'Item',
       hsnCode: item.hsnCode,
+      unit: typeof item.unit === 'string' ? item.unit.trim() : '',
       quantity: qty,
       unitPrice: price,
       discount,
+      taxRate,
       subtotal,
       total: tot,
     };
@@ -473,12 +720,17 @@ export const previewInvoice = asyncHandler(async (req, res) => {
 export const downloadInvoice = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { format = 'pdf', companyId, inline } = req.query;
+  const normalizedFormat = String(format).toLowerCase();
+  if (!['pdf', 'docx'].includes(normalizedFormat)) {
+    res.status(400);
+    throw new Error('Unsupported download format. Allowed values: pdf, docx.');
+  }
 
   const invoiceData = await loadNormalizedInvoice(id, req.user, companyId);
-  const buffer = await generateInvoiceBuffer(invoiceData, format);
-  const filename = `${invoiceData.invoiceNumber || 'invoice'}.${format === 'docx' ? 'docx' : 'pdf'}`;
+  const buffer = await generateInvoiceBuffer(invoiceData, normalizedFormat);
+  const filename = `${invoiceData.invoiceNumber || 'invoice'}.${normalizedFormat}`;
   const mime =
-    format === 'docx'
+    normalizedFormat === 'docx'
       ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
       : 'application/pdf';
   const disposition = inline === 'true' || inline === '1' ? 'inline' : 'attachment';

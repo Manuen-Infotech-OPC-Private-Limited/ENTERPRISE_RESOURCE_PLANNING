@@ -1,5 +1,39 @@
 import mongoose from 'mongoose';
 
+const vendorSnapshotAddressSchema = new mongoose.Schema(
+  {
+    attention: { type: String, trim: true, default: '' },
+    addressLine1: { type: String, trim: true, default: '' },
+    addressLine2: { type: String, trim: true, default: '' },
+    city: { type: String, trim: true, default: '' },
+    state: { type: String, trim: true, default: '' },
+    country: { type: String, trim: true, default: '' },
+    pincode: { type: String, trim: true, default: '' },
+    phone: { type: String, trim: true, default: '' },
+  },
+  { _id: false }
+);
+
+const vendorSnapshotSchema = new mongoose.Schema(
+  {
+    name: { type: String, trim: true, default: '' },
+    contactPerson: { type: String, trim: true, default: '' },
+    email: { type: String, trim: true, default: '' },
+    phone: { type: String, trim: true, default: '' },
+    gstNumber: { type: String, trim: true, default: '' },
+    panNumber: { type: String, trim: true, default: '' },
+    address: { type: String, trim: true, default: '' },
+    billingAddress: { type: vendorSnapshotAddressSchema, default: undefined },
+    shippingAddress: { type: vendorSnapshotAddressSchema, default: undefined },
+    paymentTerms: { type: String, trim: true, default: '' },
+    bankName: { type: String, trim: true, default: '' },
+    accountHolderName: { type: String, trim: true, default: '' },
+    accountNumber: { type: String, trim: true, default: '' },
+    ifscCode: { type: String, trim: true, default: '' },
+  },
+  { _id: false }
+);
+
 const purchaseOrderSchema = new mongoose.Schema(
   {
     poNumber: {
@@ -11,6 +45,10 @@ const purchaseOrderSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Vendor',
       required: true,
+    },
+    vendorSnapshot: {
+      type: vendorSnapshotSchema,
+      default: undefined,
     },
     items: [
       {
@@ -44,6 +82,7 @@ const purchaseOrderSchema = new mongoose.Schema(
     companyId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'CompanySetting',
+      required: true,
     },
   },
   {
